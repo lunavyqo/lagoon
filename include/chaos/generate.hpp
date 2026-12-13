@@ -13,6 +13,8 @@ struct GenerateOptions {
     std::filesystem::path asm_dir;
     std::string name;
     std::string github;
+    std::optional<std::string> compiler;
+    std::optional<std::string> setup;
     std::optional<std::string> read_first;
     std::optional<std::string> rules;
     std::optional<std::string> verify_command;

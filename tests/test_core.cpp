@@ -277,6 +277,8 @@ TEST_CASE("generate lagoon-db from function and data lists") {
     options.asm_dir = asm_dir;
     options.name = "persona-decomp";
     options.github = "https://github.com/lunavyqo/persona-decomp";
+    options.compiler = "PsyQ 3.5 / 3.6 CC1PSX";
+    options.setup = "See CONTRIBUTING.md";
     options.generated_at = "2026-12-08 16:33";
     auto generated = chaos::generate_lagoon_db(options);
     REQUIRE(generated.ok());
@@ -290,6 +292,9 @@ TEST_CASE("generate lagoon-db from function and data lists") {
     REQUIRE(parsed.ok());
     CHECK(parsed.value().generated_at == "2026-12-08 16:33");
     CHECK(parsed.value().project_name() == "persona-decomp");
+    REQUIRE(parsed.value().project.has_value());
+    CHECK(parsed.value().project->compiler == std::optional<std::string>("PsyQ 3.5 / 3.6 CC1PSX"));
+    CHECK(parsed.value().project->setup == std::optional<std::string>("See CONTRIBUTING.md"));
     REQUIRE(parsed.value().functions.size() == 3);
     CHECK(parsed.value().functions[0].id == "OPEN:0x80080000");
     CHECK(parsed.value().functions[1].id == "SLUS:0x80010000");
@@ -301,6 +306,28 @@ TEST_CASE("generate lagoon-db from function and data lists") {
     CHECK(parsed.value().data[0].floor == "data");
     CHECK(parsed.value().stats.total_functions == 3);
     CHECK(parsed.value().stats.module_count == 2);
+
+    auto array_parsed = chaos::parse_lagoon_db_json(R"({
+        "generatedAt": "2026-12-08 16:33",
+        "project": {
+            "name": "persona-decomp",
+            "github": "https://github.com/lunavyqo/persona-decomp",
+            "readFirst": ["CONTRIBUTING.md", "README.md"],
+            "rules": ["No GPL.", "The original disc stays local."]
+        },
+        "stats": {
+            "totalFunctions": 0,
+            "matchedFunctions": 0,
+            "totalBytes": 0,
+            "matchedBytes": 0,
+            "moduleCount": 0
+        },
+        "functions": []
+    })");
+    REQUIRE(array_parsed.ok());
+    REQUIRE(array_parsed.value().project.has_value());
+    CHECK(array_parsed.value().project->read_first == std::optional<std::string>("CONTRIBUTING.md\nREADME.md"));
+    CHECK(array_parsed.value().project->rules == std::optional<std::string>("No GPL.\nThe original disc stays local."));
 
     REQUIRE(chaos::write_text_file(asm_dir / "OPEN" / "data.txt", "not a symbol\n").ok());
     auto rejected = chaos::generate_lagoon_db(options);

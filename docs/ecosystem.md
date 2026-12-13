@@ -17,7 +17,7 @@ scripts, or add more — the **roles** stay the same.
 ```mermaid
 flowchart TB
   subgraph products["Viewers / publishers"]
-    WEB["chaos-viewer web<br/>Vite React UI"]
+    WEB["lagoon-web / chaos-viewer<br/>Web Atlas UI"]
     CLI["Lagoon<br/>binary: lagoon"]
     ALAS_PUB["lagoon-db.json + details/*<br/>published on GitHub / CDN"]
   end
@@ -55,7 +55,7 @@ flowchart TB
 |-------|------|
 | **Decomp repo** | Source of truth for C, symbols, verify, ledgers, optional automation |
 | **lagoon-db + details** | Published progress atlas (no ROM bytes) |
-| **chaos-viewer (web)** | Browser UI + original prompt shape |
+| **lagoon-web / chaos-viewer** | Browser UI + prompt builder |
 | **Lagoon** | Terminal browse + prompt factory + agent launch |
 | **Agents** | Do the matching work in `local_repo` |
 | **Claims API** | Optional multi-person locks |
@@ -67,7 +67,7 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-  MAIN["src/cli/main.cpp<br/>CLI: tui · stats · list · prompt · templates · claims"]
+  MAIN["src/cli/main.cpp<br/>CLI: tui · generate · stats · list · prompt · templates · claims"]
   TUI["tui.cpp<br/>Overview · Priorities · Prompt · Claims"]
   LOAD["load.cpp<br/>atlas + detail chunks + prewarm"]
   DISC["discover.cpp<br/>GitHub path probes"]

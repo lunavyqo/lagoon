@@ -7,7 +7,9 @@ This CLI is schema-compatible with
 
 `lagoon generate --asm <dir>` reads every `functions.txt` and `data.txt` under
 that directory. A line is a hexadecimal address, a hexadecimal size, and a name.
-The module name is the directory that holds the list.
+The module name is the directory that holds the list. Optional flags `--name`,
+`--github`, `--compiler`, `--setup`, `--read-first`, `--rules`, and `--verify`
+populate `project` metadata.
 
 When `<dir>` is named `asm`, the file is written to `data/lagoon-db.json` next
 to it. Otherwise it is written to `<dir>/lagoon-db.json`. `-o` chooses another

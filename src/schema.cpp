@@ -106,6 +106,37 @@ void take_opt(std::optional<std::string>& destination, const std::optional<std::
     }
 }
 
+std::optional<std::string> json_string_or_lines(const nlohmann::json& object, const char* key) {
+    if (!object.contains(key) || object.at(key).is_null()) {
+        return std::nullopt;
+    }
+    const auto& value = object.at(key);
+    if (value.is_string()) {
+        return value.get<std::string>();
+    }
+    if (!value.is_array()) {
+        return std::nullopt;
+    }
+    std::string joined;
+    for (const auto& item : value) {
+        if (!item.is_string()) {
+            continue;
+        }
+        const auto text = item.get<std::string>();
+        if (text.empty()) {
+            continue;
+        }
+        if (!joined.empty()) {
+            joined.push_back('\n');
+        }
+        joined += text;
+    }
+    if (joined.empty()) {
+        return std::nullopt;
+    }
+    return joined;
+}
+
 ProjectConfig project_from_json(const nlohmann::json& object) {
     ProjectConfig project;
     project.name = json_string_or_empty(object, "name");
@@ -116,8 +147,8 @@ ProjectConfig project_from_json(const nlohmann::json& object) {
     project.cpp_note = json_string(object, "cppNote");
     project.setup = json_string(object, "setup");
     project.verify_command = json_string(object, "verifyCommand");
-    project.read_first = json_string(object, "readFirst");
-    project.rules = json_string(object, "rules");
+    project.read_first = json_string_or_lines(object, "readFirst");
+    project.rules = json_string_or_lines(object, "rules");
     project.near_miss_note = json_string(object, "nearMissNote");
     project.data_url = json_string(object, "dataUrl");
     project.claims_api = json_string(object, "claimsApi");
