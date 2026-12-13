@@ -17,7 +17,7 @@ Schema-compatible with that project's `ADAPTING.md` data format.
 ### Prebuilt binaries (recommended)
 
 Download the archive for your platform from
-[GitHub Releases](https://github.com/lunavyqo/chaos-viewer-cli/releases):
+[GitHub Releases](https://github.com/lunavyqo/lagoon/releases):
 
 | Platform | Archive |
 |---|---|

@@ -303,6 +303,12 @@ Result<GeneratedAtlas> generate_lagoon_db(const GenerateOptions& options) {
     if (!options.github.empty()) {
         project["github"] = options.github;
     }
+    if (options.compiler && !options.compiler->empty()) {
+        project["compiler"] = *options.compiler;
+    }
+    if (options.setup && !options.setup->empty()) {
+        project["setup"] = *options.setup;
+    }
     if (options.read_first && !options.read_first->empty()) {
         project["readFirst"] = *options.read_first;
     }

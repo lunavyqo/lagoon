@@ -12,8 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`lagoon generate`** builds `lagoon-db.json` from `functions.txt` and `data.txt`.
   Each line is a hexadecimal address, size, and name. Functions stay the match
   list. Data symbols are recorded beside them and stay out of the match lists.
+  Optional `--compiler` and `--setup` flags populate `project.compiler` and
+  `project.setup`.
 
 ### Changed
+
+- **Schema compatibility with `lagoon-web`** — `project.readFirst` and
+  `project.rules` accept both strings and string arrays.
+- **Release URL** — `README.md` points to `lunavyqo/lagoon/releases`.
 
 - **The CLI is Lagoon** — binary `lagoon`, config `~/.config/lagoon`, env
   `LAGOON_*`. The atlas file is `lagoon-db.json` (branch `lagoon-data`).

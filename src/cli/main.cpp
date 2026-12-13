@@ -190,6 +190,8 @@ int main(int argc, char** argv) {
     std::string generate_out;
     std::string generate_name;
     std::string generate_github;
+    std::string generate_compiler;
+    std::string generate_setup;
     std::string generate_read_first;
     std::string generate_rules;
     std::string generate_verify;
@@ -197,6 +199,8 @@ int main(int argc, char** argv) {
     generate->add_option("-o,--out", generate_out, "Output path");
     generate->add_option("--name", generate_name, "Project name");
     generate->add_option("--github", generate_github, "Project URL");
+    generate->add_option("--compiler", generate_compiler, "project.compiler");
+    generate->add_option("--setup", generate_setup, "project.setup");
     generate->add_option("--read-first", generate_read_first, "project.readFirst");
     generate->add_option("--rules", generate_rules, "project.rules");
     generate->add_option("--verify", generate_verify, "project.verifyCommand");
@@ -311,6 +315,12 @@ int main(int argc, char** argv) {
             options.asm_dir = chaos::path_from_utf8(generate_asm);
             options.name = generate_name;
             options.github = generate_github;
+            if (!generate_compiler.empty()) {
+                options.compiler = generate_compiler;
+            }
+            if (!generate_setup.empty()) {
+                options.setup = generate_setup;
+            }
             if (!generate_read_first.empty()) {
                 options.read_first = generate_read_first;
             }
