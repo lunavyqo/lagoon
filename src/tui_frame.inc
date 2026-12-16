@@ -179,8 +179,47 @@ std::string App::frame(int rows, int cols) {
                     detail = **loaded;
                 }
             }
+            if (!detail) {
+                if (const auto loaded = cache->get_if_module_loaded(function->module, function->id)) {
+                    if (*loaded) {
+                        detail = **loaded;
+                    }
+                }
+            }
+        }
+        const std::optional<std::string> resolved_src_path =
+            (detail && detail->src_path && !detail->src_path->empty()) ? detail->src_path : function->src_path;
+        if (resolved_src_path && !resolved_src_path->empty()) {
+            std::string location = "source file: " + *resolved_src_path;
+            if (detail && detail->src_line && *detail->src_line > 0) {
+                location += ":" + std::to_string(*detail->src_line);
+            }
+            lines.push_back(std::move(location));
         }
         if (detail) {
+            if (detail->source && !detail->source->empty()) {
+                lines.emplace_back("");
+                std::string heading = "decompiled code";
+                if (resolved_src_path && !resolved_src_path->empty()) {
+                    heading += " (" + *resolved_src_path;
+                    if (detail->src_line && *detail->src_line > 0) {
+                        heading += ":" + std::to_string(*detail->src_line);
+                    }
+                    heading += ")";
+                }
+                heading += ":";
+                lines.push_back(std::move(heading));
+                std::size_t start = 0;
+                const std::string& source_text = *detail->source;
+                while (start <= source_text.size()) {
+                    const auto end = source_text.find('\n', start);
+                    lines.push_back(source_text.substr(start, end == std::string::npos ? std::string::npos : end - start));
+                    if (end == std::string::npos) {
+                        break;
+                    }
+                    start = end + 1;
+                }
+            }
             if (detail->callees) {
                 lines.push_back("callees: " + join_strings(*detail->callees, ", "));
             }

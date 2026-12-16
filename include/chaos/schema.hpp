@@ -82,6 +82,9 @@ struct FunctionDetail {
     std::optional<std::vector<std::string>> pool;
     std::optional<std::string> draft;
     std::optional<std::uint64_t> draft_div;
+    std::optional<std::string> source;
+    std::optional<std::string> src_path;
+    std::optional<std::uint64_t> src_line;
 };
 
 struct ChaosDb {

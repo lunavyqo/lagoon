@@ -363,6 +363,36 @@ Result<ChaosDb> parse_lagoon_db_json(std::string_view text) {
     }
 }
 
+std::optional<std::string> json_code_or_lines(const nlohmann::json& object, const char* key) {
+    if (!object.contains(key) || object.at(key).is_null()) {
+        return std::nullopt;
+    }
+    const auto& value = object.at(key);
+    if (value.is_string()) {
+        const auto text = value.get<std::string>();
+        return text.empty() ? std::nullopt : std::optional<std::string>(text);
+    }
+    if (!value.is_array()) {
+        return std::nullopt;
+    }
+    std::string joined;
+    bool any = false;
+    for (const auto& item : value) {
+        if (!item.is_string()) {
+            continue;
+        }
+        if (any) {
+            joined.push_back('\n');
+        }
+        joined += item.get<std::string>();
+        any = true;
+    }
+    if (!any || joined.empty()) {
+        return std::nullopt;
+    }
+    return joined;
+}
+
 Result<FunctionDetail> parse_function_detail_json(std::string_view text) {
     try {
         const auto json = nlohmann::json::parse(text);
@@ -376,6 +406,9 @@ Result<FunctionDetail> parse_function_detail_json(std::string_view text) {
         detail.pool = json_string_array(json, "pool");
         detail.draft = json_string(json, "draft");
         detail.draft_div = json_u64_key(json, "draftDiv");
+        detail.source = json_code_or_lines(json, "source");
+        detail.src_path = json_string(json, "srcPath");
+        detail.src_line = json_u64_key(json, "srcLine");
         return detail;
     } catch (const std::exception& error) {
         return Result<FunctionDetail>::failure(error.what());

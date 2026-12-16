@@ -124,6 +124,9 @@ Hypothesis to measure: focused sessions may land matches more often than batch.
 ```json
 {
   "func_02012345": {
+    "source": "void func_02012345(void) {\n}",
+    "srcPath": "src/module/file.c",
+    "srcLine": 4,
     "callees": ["a"],
     "calledBy": ["b"],
     "disasm": ["  push {r4, lr}"],
@@ -133,6 +136,10 @@ Hypothesis to measure: focused sessions may land matches more often than batch.
   }
 }
 ```
+
+All fields on a detail entry are optional. `source` holds the decompiled
+source code for a matched function (as a string or array of lines), with
+optional `srcPath` and 1-based `srcLine`.
 
 ## Discovery order (GitHub repo)
 
