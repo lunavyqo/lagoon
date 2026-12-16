@@ -333,3 +333,24 @@ TEST_CASE("generate lagoon-db from function and data lists") {
     auto rejected = chaos::generate_lagoon_db(options);
     CHECK_FALSE(rejected.ok());
 }
+
+TEST_CASE("function detail parses decompiled source fields") {
+    auto string_source = chaos::parse_function_detail_json(R"({
+        "source": "void func_80079834(void) {\n}",
+        "srcPath": "src/casino/casino_80079834.c",
+        "srcLine": 4,
+        "callees": ["helper"]
+    })");
+    REQUIRE(string_source.ok());
+    CHECK(string_source.value().source == std::optional<std::string>("void func_80079834(void) {\n}"));
+    CHECK(string_source.value().src_path == std::optional<std::string>("src/casino/casino_80079834.c"));
+    CHECK(string_source.value().src_line == std::optional<std::uint64_t>(4));
+    REQUIRE(string_source.value().callees.has_value());
+    CHECK(string_source.value().callees->size() == 1);
+
+    auto array_source = chaos::parse_function_detail_json(R"({
+        "source": ["int f(void) {", "", "    return 0;", "}"]
+    })");
+    REQUIRE(array_source.ok());
+    CHECK(array_source.value().source == std::optional<std::string>("int f(void) {\n\n    return 0;\n}"));
+}

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Decompiled code in details** — `details/<module>.json` entries support
+  optional `source` (string or line array), `srcPath`, and `srcLine` fields,
+  displayed in the TUI Detail pane for matched functions.
+
 - **`lagoon generate`** builds `lagoon-db.json` from `functions.txt` and `data.txt`.
   Each line is a hexadecimal address, size, and name. Functions stay the match
   list. Data symbols are recorded beside them and stay out of the match lists.
