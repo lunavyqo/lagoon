@@ -181,7 +181,7 @@ std::wstring quote_windows_arg(const std::wstring& text) {
 }
 #endif
 
-Result<void> spawn_detached(const std::filesystem::path& program, const std::vector<std::string>& args, bool new_console = false) {
+Result<void> spawn_detached(const std::filesystem::path& program, const std::vector<std::string>& args, bool new_console = false, unsigned int wait_ms = 0) {
 #ifdef _WIN32
     std::wstring command = quote_windows_arg(program.wstring());
     for (const auto& arg : args) {
@@ -195,11 +195,15 @@ Result<void> spawn_detached(const std::filesystem::path& program, const std::vec
     if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, flags, nullptr, nullptr, &startup, &process)) {
         return Result<void>::failure("failed to start process");
     }
+    if (wait_ms > 0) {
+        (void)WaitForSingleObject(process.hProcess, static_cast<DWORD>(wait_ms));
+    }
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     return Result<void>::success();
 #else
     (void)new_console;
+    (void)wait_ms;
     const pid_t pid = fork();
     if (pid < 0) {
         return Result<void>::failure("fork failed");
@@ -333,7 +337,8 @@ Result<std::string> spawn_windows_ps1(const std::filesystem::path& script_path) 
     const auto ps = windows_powershell_program();
     const std::string script_arg = path_to_utf8(script_path);
     if (const auto wt = which_cmd("wt")) {
-        auto spawned = spawn_detached(*wt, {"new-tab", "--", path_to_utf8(ps), "-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass", "-File", script_arg}, false);
+        auto spawned = spawn_detached(*wt, {"-w", "0", "new-tab", "--", path_to_utf8(ps), "-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass", "-File", script_arg},
+                                      false, 1500);
         if (spawned) {
             return std::string("Windows Terminal (new tab)");
         }
@@ -361,7 +366,7 @@ std::filesystem::path windows_bash_program() {
 Result<std::string> spawn_windows_cmd(std::string_view shell_cmd) {
     const auto bash = windows_bash_program();
     if (const auto wt = which_cmd("wt")) {
-        auto spawned = spawn_detached(*wt, {"new-tab", "--", path_to_utf8(bash), "-lc", std::string(shell_cmd)}, false);
+        auto spawned = spawn_detached(*wt, {"-w", "0", "new-tab", "--", path_to_utf8(bash), "-lc", std::string(shell_cmd)}, false, 1500);
         if (spawned) {
             return std::string("Windows Terminal (new tab)");
         }

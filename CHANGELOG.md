@@ -13,8 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every `CreateProcessW` argument unconditionally and stopped spawning Windows
   agents through `cmd /c "start" ... bash -lc`. `which_cmd` now recognizes
   Windows App Execution Aliases (such as `wt.exe`), and Windows agent launches
-  now run a generated `last-agent-run[-tag].ps1` handoff script in a new
-  Windows Terminal tab (or a new PowerShell console via `CREATE_NEW_CONSOLE`).
+  now run a generated `last-agent-run[-tag].ps1` handoff script via
+  `wt -w 0 new-tab` (or a new PowerShell console via `CREATE_NEW_CONSOLE`).
+- **TUI multi-batch agent launch** — `g` / the agent picker now launch **every**
+  non-empty batch slot in its own terminal tab with distinct `batchN` handoff
+  files and worktrees (instead of only launching the active slot), copy the
+  active/first prompt to the clipboard as a fallback, and accept number keys
+  `1`–`6` in the agent picker.
 - **TUI batch overflow and slot switching crash** — `batches.insert(..., {})`
   resolved to an empty `std::initializer_list`, inserting zero slots while still
   incrementing the active batch index past `batches.size()`. Overflowing past 16

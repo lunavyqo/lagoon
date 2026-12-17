@@ -397,4 +397,23 @@ TEST_CASE("batch slots overflow past 16 and switch without going out of bounds")
     CHECK(batches.slot_count() == 1);
     CHECK(batches.active == 0);
     CHECK(batches.total_items() == 0);
+    CHECK(batches.non_empty_indices().empty());
+}
+
+TEST_CASE("batch slots non_empty_indices skips empty slots in order") {
+    chaos::BatchSlots batches;
+    CHECK(batches.non_empty_indices().empty());
+
+    batches.toggle("mod:0x1");
+    batches.open_new();  // slot 2 left empty
+    batches.open_new();  // slot 3
+    batches.toggle("mod:0x2");
+    batches.open_new();  // slot 4
+    batches.toggle("mod:0x3");
+
+    const auto non_empty = batches.non_empty_indices();
+    REQUIRE(non_empty.size() == 3);
+    CHECK(non_empty[0] == 0);
+    CHECK(non_empty[1] == 2);
+    CHECK(non_empty[2] == 3);
 }

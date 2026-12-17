@@ -39,6 +39,16 @@ struct BatchSlots {
         return active < slots.size() ? slots[active] : empty;
     }
 
+    [[nodiscard]] std::vector<std::size_t> non_empty_indices() const {
+        std::vector<std::size_t> indices;
+        for (std::size_t index = 0; index < slots.size(); ++index) {
+            if (!slots[index].empty()) {
+                indices.push_back(index);
+            }
+        }
+        return indices;
+    }
+
     [[nodiscard]] std::optional<std::pair<std::size_t, std::size_t>> find(const std::string& id) const {
         for (std::size_t batch = 0; batch < slots.size(); ++batch) {
             for (std::size_t pos = 0; pos < slots[batch].size(); ++pos) {
