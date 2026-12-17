@@ -6,6 +6,7 @@
 #include "chaos/modules.hpp"
 #include "chaos/schema.hpp"
 #include "chaos/templates.hpp"
+#include "chaos/tui.hpp"
 #include "chaos/util.hpp"
 
 #include "temp_dir.hpp"
@@ -353,4 +354,52 @@ TEST_CASE("function detail parses decompiled source fields") {
     })");
     REQUIRE(array_source.ok());
     CHECK(array_source.value().source == std::optional<std::string>("int f(void) {\n\n    return 0;\n}"));
+}
+
+TEST_CASE("batch slots overflow past 16 and switch without going out of bounds") {
+    chaos::BatchSlots batches;
+    CHECK(batches.slot_count() == 1);
+    CHECK(batches.active == 0);
+
+    // Fill slot 1 to batch_max (16), then add items 17..33 across slots 2 and 3.
+    for (std::size_t i = 0; i < 33; ++i) {
+        const auto [added, slot_number] = batches.toggle("mod:0x" + std::to_string(i));
+        CHECK(added);
+        CHECK(slot_number == (i / chaos::batch_max) + 1);
+        CHECK(batches.active < batches.slot_count());
+    }
+    CHECK(batches.slot_count() == 3);
+    CHECK(batches.slots[0].size() == chaos::batch_max);
+    CHECK(batches.slots[1].size() == chaos::batch_max);
+    CHECK(batches.slots[2].size() == 1);
+    CHECK(batches.total_items() == 33);
+    CHECK(batches.find("mod:0x16") == std::optional<std::pair<std::size_t, std::size_t>>({2, 1}));
+    CHECK(batches.find("mod:0x32") == std::optional<std::pair<std::size_t, std::size_t>>({3, 1}));
+
+    // Toggling an item that lives in another slot removes it without duplicating.
+    const auto [removed, removed_slot] = batches.toggle("mod:0x0");
+    CHECK_FALSE(removed);
+    CHECK(removed_slot == 1);
+    CHECK(batches.slots[0].size() == chaos::batch_max - 1);
+    CHECK(batches.total_items() == 32);
+
+    // Switching slots wraps cleanly and opening a new empty slot stays in bounds.
+    CHECK(batches.prev() == 2);
+    CHECK(batches.prev() == 1);
+    CHECK(batches.prev() == 3);
+    CHECK(batches.next() == 1);
+    CHECK(batches.open_new() == 2);
+    CHECK(batches.slot_count() == 4);
+    CHECK(batches.active == 1);
+    CHECK(batches.current().empty());
+
+    const auto [added_new, added_slot] = batches.toggle("mod:0xnew");
+    CHECK(added_new);
+    CHECK(added_slot == 2);
+    CHECK(batches.current().size() == 1);
+
+    batches.clear_all();
+    CHECK(batches.slot_count() == 1);
+    CHECK(batches.active == 0);
+    CHECK(batches.total_items() == 0);
 }

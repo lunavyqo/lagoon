@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **TUI batch overflow and slot switching crash** — `batches.insert(..., {})`
+  resolved to an empty `std::initializer_list`, inserting zero slots while still
+  incrementing the active batch index past `batches.size()`. Overflowing past 16
+  functions or opening/switching batch slots now inserts a real slot, keeps the
+  active index in bounds, removes already-batched functions across slots without
+  duplicating them, and refreshes the Prompt screen on slot switch.
+
 ### Added
 
 - **Decompiled code in details** — `details/<module>.json` entries support
