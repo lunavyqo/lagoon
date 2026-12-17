@@ -178,7 +178,6 @@ std::string prompt_provenance_block(const ChaosFunction& function, const Functio
     } else if (used_ghidra) {
         base_kind = "ghidra_scaffold";
     }
-    const std::string model = nonempty_or(options.provenance_model, "grok-4.5");
     const std::string reasoning = nonempty_or(options.provenance_reasoning, "high");
     const std::string harness = nonempty_or(options.provenance_harness, "grok-build");
     return fmt::format(
@@ -217,11 +216,11 @@ std::string prompt_provenance_block(const ChaosFunction& function, const Functio
         "  # WHO (classic credit — required when status=matched; preferred always):\n"
         "  author: \"{author}\"            {author_comment}\n"
         "  # HOW this try was run (required for kind=ai on every attempt).\n"
-        "  # model / reasoning / harness are pre-filled from the Prompt pickers (m / y / w).\n"
-        "  # Change them only if this try actually used different settings.\n"
+        "  # reasoning / harness are pre-filled from the Prompt pickers (y / w).\n"
+        "  # Fill in your own model slug; change reasoning/harness only if different.\n"
         "  matchProvenance:\n"
         "    kind: ai                    # ai | human\n"
-        "    model: \"{model}\"            # slug; NOT display names like \"Grok 4.5\"\n"
+        "    model: \"<your-model-slug>\"  # fill in your actual model slug (NOT display names)\n"
         "    reasoning: \"{reasoning}\"    # max | xhigh | high | medium | low | none\n"
         "    harness: \"{harness}\"        # slug; NOT display names like \"Grok Build\"\n"
         "  # Score this try when known (still log if null / no improvement):\n"
@@ -245,7 +244,7 @@ std::string prompt_provenance_block(const ChaosFunction& function, const Functio
         fmt::arg("id", function.id), fmt::arg("name", function.name), fmt::arg("module", function.module), fmt::arg("addr", function.addr),
         fmt::arg("size", function.size), fmt::arg("base_kind", base_kind), fmt::arg("used_near_miss", yes_no(used_near_miss)),
         fmt::arg("used_ghidra", yes_no(used_ghidra)), fmt::arg("session_scope", session_scope), fmt::arg("batch_size", batch_size),
-        fmt::arg("author", author), fmt::arg("author_comment", author_comment), fmt::arg("model", model), fmt::arg("reasoning", reasoning),
+        fmt::arg("author", author), fmt::arg("author_comment", author_comment), fmt::arg("reasoning", reasoning),
         fmt::arg("harness", harness));
 }
 

@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Windows agent launch (`'"start"' is not recognized`)** — stopped quoting
+  every `CreateProcessW` argument unconditionally and stopped spawning Windows
+  agents through `cmd /c "start" ... bash -lc`. `which_cmd` now recognizes
+  Windows App Execution Aliases (such as `wt.exe`), and Windows agent launches
+  now run a generated `last-agent-run[-tag].ps1` handoff script via
+  `wt -w 0 new-tab` (or a new PowerShell console via `CREATE_NEW_CONSOLE`).
+- **TUI multi-batch agent launch** — `g` / the agent picker now launch **every**
+  non-empty batch slot in its own terminal tab with distinct `batchN` handoff
+  files and worktrees (instead of only launching the active slot), copy the
+  active/first prompt to the clipboard as a fallback, and accept number keys
+  `1`–`6` in the agent picker.
 - **TUI batch overflow and slot switching crash** — `batches.insert(..., {})`
   resolved to an empty `std::initializer_list`, inserting zero slots while still
   incrementing the active batch index past `batches.size()`. Overflowing past 16
@@ -46,6 +57,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   WinHTTP; other platforms use libcurl.
 
 ### Removed
+
+- **Prompt model selector.** Removed the hardcoded `provenance_models` list,
+  the TUI `m` model picker overlay, and `provenance_model` config prefill;
+  agents report their own model slug in `MATCH_RESULT.matchProvenance`.
 
 - **C++ migrate.** There is no Match / C++ migrate switch, no
   `lagoon-cpp-migrate` template, and no `lagoon list --priority cpp-phase1`.

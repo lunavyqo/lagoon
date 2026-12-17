@@ -53,6 +53,18 @@ TEST_CASE("agent command lines") {
     CHECK(opencode.find("--auto") != std::string::npos);
     CHECK(opencode.find("--prompt ") != std::string::npos);
 
+    const auto ps_opencode = chaos::agent_powershell_script(chaos::AgentKind::OpenCode, chaos::path_from_utf8("C:/Users/me/opencode.cmd"), prompt, &cwd, {},
+                                                            chaos::GrokLaunchMode::Interactive);
+    CHECK(ps_opencode.find("Set-Location -LiteralPath '") != std::string::npos);
+    CHECK(ps_opencode.find("& '") != std::string::npos);
+    CHECK(ps_opencode.find("'--auto'") != std::string::npos);
+    CHECK(ps_opencode.find("'--prompt'") != std::string::npos);
+    const auto quoted_cwd = chaos::path_from_utf8("/tmp/it's a repo");
+    const auto ps_escaped = chaos::agent_powershell_script(chaos::AgentKind::Grok, bin, prompt, &quoted_cwd, {}, chaos::GrokLaunchMode::Run);
+    CHECK(ps_escaped.find("it''s a repo") != std::string::npos);
+    CHECK(ps_escaped.find("'--prompt-file'") != std::string::npos);
+    CHECK(ps_escaped.find("$LASTEXITCODE") != std::string::npos);
+
     CHECK(chaos::applescript_string("say \"hi\"") == "\"say \\\"hi\\\"\"");
     const auto spaced_prompt = chaos::path_from_utf8("/tmp/my prompt.md");
     const auto spaced_cwd = chaos::path_from_utf8("/Users/me/my decomp");
@@ -102,6 +114,12 @@ TEST_CASE("prompt files and worktree isolation") {
     REQUIRE(script_body.ok());
     CHECK(script_body.value().starts_with("#!/bin/zsh"));
     CHECK(script_body.value().find("echo hello") != std::string::npos);
+
+    auto ps_script = chaos::write_windows_run_script_tagged("& 'opencode.cmd' '--auto'\n", &batch1);
+    REQUIRE(ps_script.ok());
+    CHECK(chaos::path_to_utf8(ps_script.value()).find("last-agent-run-batch1.ps1") != std::string::npos);
+    CHECK(chaos::read_text_file(ps_script.value()).value().find("opencode.cmd") != std::string::npos);
+    CHECK(chaos::read_text_file(dir.path / "last-agent-run.ps1").value().find("opencode.cmd") != std::string::npos);
 
     if (chaos::which_cmd("git")) {
         const auto repo = dir.path / "primary";

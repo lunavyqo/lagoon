@@ -461,7 +461,6 @@ int main(int argc, char** argv) {
                 opts.hexrays_dir = existing_dir("HEXRAYS_DIR", "hexrays_out");
             }
             opts.local_repo = local_checkout(atlas);
-            opts.provenance_model = store.provenance_model();
             opts.provenance_reasoning = store.provenance_reasoning();
             opts.provenance_harness = store.provenance_harness();
             if (!chaos::trim_copy(append).empty()) {

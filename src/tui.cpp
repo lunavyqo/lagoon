@@ -445,7 +445,6 @@ struct App {
     bool searching = false;
     bool quick_edit = false;
     bool agent_picker = false;
-    bool model_picker = false;
     std::string status;
     std::string search;
     std::string prompt_text;
@@ -453,7 +452,6 @@ struct App {
     std::size_t list_sel = 0;
     std::size_t module_sel = 0;
     std::size_t agent_sel = 0;
-    std::size_t model_sel = 0;
     int prompt_scroll = 0;
     int detail_scroll = 0;
     int list_scroll = 0;
@@ -486,6 +484,7 @@ struct App {
     void bind_checkout();
     void refresh_claims();
     void rebuild();
+    [[nodiscard]] std::string render_batch_prompt(const std::vector<std::string>& ids);
     void rebuild_prompt();
     [[nodiscard]] PromptOptions options() const;
     [[nodiscard]] ProjectConfig project_config() const;
@@ -526,7 +525,6 @@ PromptOptions App::options() const {
             opts.local_repo = path;
         }
     }
-    opts.provenance_model = templates.provenance_model();
     opts.provenance_reasoning = templates.provenance_reasoning();
     opts.provenance_harness = templates.provenance_harness();
     opts.quick_addition = quick;
@@ -629,17 +627,16 @@ void App::rebuild() {
     }
 }
 
-void App::rebuild_prompt() {
-    rebuild();
+std::string App::render_batch_prompt(const std::vector<std::string>& ids) {
     if (!db) {
-        prompt_text.clear();
-        return;
+        return {};
     }
     std::vector<FunctionPrompt> items;
-    auto add = [&](const std::string& id) {
+    items.reserve(ids.size());
+    for (const auto& id : ids) {
         const auto* function = db->find_by_id(id);
         if (function == nullptr) {
-            return;
+            continue;
         }
         FunctionPrompt item;
         item.function = *function;
@@ -650,13 +647,15 @@ void App::rebuild_prompt() {
             }
         }
         items.push_back(std::move(item));
-    };
-    for (const auto& id : batches.current()) {
-        add(id);
     }
     const auto project = project_config();
     const auto rendered = templates.render(templates.default_id(), project, items, options());
-    prompt_text = rendered ? rendered.value() : rendered.message();
+    return rendered ? rendered.value() : rendered.message();
+}
+
+void App::rebuild_prompt() {
+    rebuild();
+    prompt_text = render_batch_prompt(batches.current());
 }
 
 void App::refresh_claims() {
@@ -756,9 +755,9 @@ void App::toggle_batch() {
 }
 
 void App::launch(AgentKind kind) {
-    rebuild_prompt();
-    if (trim_copy(prompt_text).empty()) {
-        status = "Prompt is empty";
+    const auto non_empty = batches.non_empty_indices();
+    if (non_empty.empty()) {
+        status = "Nothing to send · batch empty (b to add, then g / Shift+g on Prompt)";
         return;
     }
     const std::string* override_bin = nullptr;
@@ -794,7 +793,7 @@ void App::launch(AgentKind kind) {
     const std::string* profile_repo = local_repo ? &*local_repo : nullptr;
     const std::string* config_repo = templates.config.grok_default_repo ? &*templates.config.grok_default_repo : nullptr;
     const std::string* load_input = source ? &source->text : nullptr;
-    auto cwd = resolve_repo_cwd(profile_repo, config_repo, load_input, nullptr);
+    const auto cwd = resolve_repo_cwd(profile_repo, config_repo, load_input, nullptr);
     TerminalHost host = TerminalHost::Auto;
     if (templates.config.grok_terminal) {
         if (const auto parsed = parse_terminal_host(*templates.config.grok_terminal)) {
@@ -807,9 +806,49 @@ void App::launch(AgentKind kind) {
             mode = *parsed;
         }
     }
-    const std::string tag = "batch" + std::to_string(batches.active + 1);
-    auto report = launch_agent_tagged(kind, prompt_text, override_bin, std::move(cwd), *extra, host, mode, &tag);
-    status = report ? std::string(agent_label(kind)) + " · " + report.value().terminal : report.message();
+    const bool multi = non_empty.size() > 1;
+    std::size_t opened = 0;
+    std::size_t total_fn = 0;
+    std::string last_terminal;
+    std::vector<std::string> errors;
+    std::optional<std::string> clipboard_prompt;
+
+    for (const std::size_t slot_index : non_empty) {
+        const auto& ids = batches.slots[slot_index];
+        const std::string prompt = render_batch_prompt(ids);
+        if (trim_copy(prompt).empty()) {
+            errors.push_back("batch " + std::to_string(slot_index + 1) + ": empty prompt");
+            continue;
+        }
+        if (!clipboard_prompt || slot_index == batches.active) {
+            clipboard_prompt = prompt;
+        }
+        const std::string tag = "batch" + std::to_string(slot_index + 1);
+        auto report = launch_agent_tagged(kind, prompt, override_bin, cwd, *extra, host, mode, multi ? &tag : nullptr);
+        if (report) {
+            ++opened;
+            total_fn += ids.size();
+            last_terminal = report.value().terminal;
+        } else {
+            errors.push_back("batch " + std::to_string(slot_index + 1) + ": " + report.message());
+        }
+    }
+    if (clipboard_prompt) {
+        (void)copy_text(*clipboard_prompt);
+    }
+    rebuild_prompt();
+
+    if (opened == 0) {
+        status = std::string(agent_label(kind)) + " launch failed · " + join_strings(errors, " · ");
+    } else if (multi) {
+        status = std::string(agent_label(kind)) + " · " + std::to_string(opened) + "/" + std::to_string(non_empty.size()) + " batches (" +
+                 std::to_string(total_fn) + " fn) · " + last_terminal;
+        if (!errors.empty()) {
+            status += " · failed: " + join_strings(errors, "; ");
+        }
+    } else {
+        status = std::string(agent_label(kind)) + " · " + last_terminal;
+    }
 }
 
 void App::claim_ids(const std::vector<std::string>& ids) {
@@ -855,7 +894,7 @@ void App::on_key(const Key& key) {
             agent_sel = agent_sel == 0 ? agent_kind_count - 1 : agent_sel - 1;
         } else if (key.code == Key::Code::Down || lower == 'j') {
             agent_sel = (agent_sel + 1) % agent_kind_count;
-        } else if (lower >= '1' && lower <= '4') {
+        } else if (lower >= '1' && static_cast<std::size_t>(lower - '1') < agent_kind_count) {
             agent_sel = static_cast<std::size_t>(lower - '1');
         } else if (lower == 'd' || key.ch == '*') {
             const auto id = agent_id(agent_kinds[agent_sel]);
@@ -866,29 +905,6 @@ void App::on_key(const Key& key) {
             const auto kind = agent_kinds[agent_sel];
             agent_picker = false;
             launch(kind);
-        }
-        return;
-    }
-    if (model_picker) {
-        if (key.code == Key::Code::Esc || lower == 'q') {
-            model_picker = false;
-        } else if (key.code == Key::Code::Up || lower == 'k') {
-            model_sel = model_sel == 0 ? provenance_model_count - 1 : model_sel - 1;
-        } else if (key.code == Key::Code::Down || lower == 'j') {
-            model_sel = (model_sel + 1) % provenance_model_count;
-        } else if (key.code == Key::Code::PageUp) {
-            model_sel = model_sel > 5 ? model_sel - 5 : 0;
-        } else if (key.code == Key::Code::PageDown) {
-            model_sel = std::min(provenance_model_count - 1, model_sel + 5);
-        } else if (key.code == Key::Code::Home) {
-            model_sel = 0;
-        } else if (key.code == Key::Code::End) {
-            model_sel = provenance_model_count - 1;
-        } else if (key.code == Key::Code::Enter) {
-            auto saved = templates.set_provenance_model(provenance_models[model_sel].slug);
-            status = saved ? "Model " + saved.value() : saved.message();
-            model_picker = false;
-            rebuild_prompt();
         }
         return;
     }
@@ -1179,13 +1195,6 @@ void App::on_key(const Key& key) {
         status = ghidra ? "Decompiler drafts on" : "Decompiler drafts off";
         return;
     }
-    if (lower == 'm' && screen == Screen::Prompt) {
-        model_picker = true;
-        if (const auto index = provenance_model_index(templates.provenance_model())) {
-            model_sel = *index;
-        }
-        return;
-    }
     if (lower == 'y' && screen == Screen::Prompt) {
         auto next = templates.cycle_provenance_reasoning(1);
         status = next ? "Reasoning " + next.value() : next.message();
@@ -1233,11 +1242,11 @@ void App::on_key(const Key& key) {
         rebuild();
         return;
     }
-    if (screen == Screen::Prompt && !searching && !quick_edit && !model_picker && (key.code == Key::Code::Up || lower == 'k')) {
+    if (screen == Screen::Prompt && !searching && !quick_edit && (key.code == Key::Code::Up || lower == 'k')) {
         prompt_scroll = std::max(0, prompt_scroll - 1);
         return;
     }
-    if (screen == Screen::Prompt && !searching && !quick_edit && !model_picker && (key.code == Key::Code::Down || lower == 'j')) {
+    if (screen == Screen::Prompt && !searching && !quick_edit && (key.code == Key::Code::Down || lower == 'j')) {
         ++prompt_scroll;
         return;
     }

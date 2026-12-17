@@ -45,6 +45,19 @@ std::string shell_single_quote(std::string_view text) {
     return out;
 }
 
+std::string powershell_single_quote(std::string_view text) {
+    std::string out = "'";
+    for (char ch : text) {
+        if (ch == '\'') {
+            out += "''";
+        } else {
+            out.push_back(ch);
+        }
+    }
+    out.push_back('\'');
+    return out;
+}
+
 bool arg_present(const std::vector<std::string>& args, std::string_view flag) {
     for (const auto& arg : args) {
         if (arg == flag) {
@@ -141,35 +154,56 @@ std::uint64_t process_id() {
 #endif
 }
 
-Result<void> spawn_detached(const std::filesystem::path& program, const std::vector<std::string>& args) {
 #ifdef _WIN32
-    auto quote = [](const std::wstring& text) {
-        std::wstring out = L"\"";
-        for (wchar_t ch : text) {
-            if (ch == L'"') {
-                out += L"\\\"";
-            } else {
-                out.push_back(ch);
-            }
+std::wstring quote_windows_arg(const std::wstring& text) {
+    const bool needs_quotes = text.empty() || text.find_first_of(L" \t\n\v\"") != std::wstring::npos;
+    if (!needs_quotes) {
+        return text;
+    }
+    std::wstring out = L"\"";
+    std::size_t backslashes = 0;
+    for (wchar_t ch : text) {
+        if (ch == L'\\') {
+            ++backslashes;
+        } else if (ch == L'"') {
+            out.append(backslashes * 2 + 1, L'\\');
+            out.push_back(L'"');
+            backslashes = 0;
+        } else {
+            out.append(backslashes, L'\\');
+            backslashes = 0;
+            out.push_back(ch);
         }
-        out.push_back(L'"');
-        return out;
-    };
-    std::wstring command = quote(program.wstring());
+    }
+    out.append(backslashes * 2, L'\\');
+    out.push_back(L'"');
+    return out;
+}
+#endif
+
+Result<void> spawn_detached(const std::filesystem::path& program, const std::vector<std::string>& args, bool new_console = false, unsigned int wait_ms = 0) {
+#ifdef _WIN32
+    std::wstring command = quote_windows_arg(program.wstring());
     for (const auto& arg : args) {
         command += L" ";
-        command += quote(path_from_utf8(arg).wstring());
+        command += quote_windows_arg(path_from_utf8(arg).wstring());
     }
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
-    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NEW_PROCESS_GROUP, nullptr, nullptr, &startup, &process)) {
+    const DWORD flags = CREATE_NEW_PROCESS_GROUP | (new_console ? CREATE_NEW_CONSOLE : 0);
+    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, flags, nullptr, nullptr, &startup, &process)) {
         return Result<void>::failure("failed to start process");
+    }
+    if (wait_ms > 0) {
+        (void)WaitForSingleObject(process.hProcess, static_cast<DWORD>(wait_ms));
     }
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     return Result<void>::success();
 #else
+    (void)new_console;
+    (void)wait_ms;
     const pid_t pid = fork();
     if (pid < 0) {
         return Result<void>::failure("fork failed");
@@ -289,21 +323,59 @@ Result<std::string> spawn_linux_terminal(std::string_view shell_cmd) {
     return Result<std::string>::failure("no terminal emulator found — set $TERMINAL or grok_terminal in config.toml (or install gnome-terminal / kitty / …)");
 }
 
-Result<std::string> spawn_windows_cmd(std::string_view shell_cmd) {
-    const std::string bash = "bash -lc " + shell_single_quote(shell_cmd);
+std::filesystem::path windows_powershell_program() {
+    if (const auto pwsh = which_cmd("pwsh")) {
+        return *pwsh;
+    }
+    if (const auto ps = which_cmd("powershell")) {
+        return *ps;
+    }
+    return path_from_utf8("powershell.exe");
+}
+
+Result<std::string> spawn_windows_ps1(const std::filesystem::path& script_path) {
+    const auto ps = windows_powershell_program();
+    const std::string script_arg = path_to_utf8(script_path);
     if (const auto wt = which_cmd("wt")) {
-        auto spawned = spawn_detached(*wt, {"new-tab", "cmd", "/k", bash});
-        if (!spawned) {
-            return Result<std::string>::failure("wt");
+        auto spawned = spawn_detached(*wt, {"-w", "0", "new-tab", "--", path_to_utf8(ps), "-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass", "-File", script_arg},
+                                      false, 1500);
+        if (spawned) {
+            return std::string("Windows Terminal (new tab)");
         }
-        return std::string("Windows Terminal (new tab)");
     }
-    const auto cmd = which_cmd("cmd").value_or(path_from_utf8("cmd"));
-    auto spawned = spawn_detached(cmd, {"/c", "start", "cmd", "/k", bash});
+    auto spawned = spawn_detached(ps, {"-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass", "-File", script_arg}, true);
     if (!spawned) {
-        return Result<std::string>::failure("cmd start");
+        return Result<std::string>::failure("failed to open PowerShell window for " + script_arg);
     }
-    return std::string("cmd (new window)");
+    return std::string("PowerShell (new window)");
+}
+
+std::filesystem::path windows_bash_program() {
+    if (const auto git = which_cmd("git")) {
+        const auto root = git->parent_path().parent_path();
+        std::error_code error;
+        for (const auto& candidate : {root / "bin" / "bash.exe", root / "usr" / "bin" / "bash.exe"}) {
+            if (std::filesystem::is_regular_file(candidate, error)) {
+                return candidate;
+            }
+        }
+    }
+    return which_cmd("bash").value_or(path_from_utf8("bash.exe"));
+}
+
+Result<std::string> spawn_windows_cmd(std::string_view shell_cmd) {
+    const auto bash = windows_bash_program();
+    if (const auto wt = which_cmd("wt")) {
+        auto spawned = spawn_detached(*wt, {"-w", "0", "new-tab", "--", path_to_utf8(bash), "-lc", std::string(shell_cmd)}, false, 1500);
+        if (spawned) {
+            return std::string("Windows Terminal (new tab)");
+        }
+    }
+    auto spawned = spawn_detached(bash, {"-lc", std::string(shell_cmd)}, true);
+    if (!spawned) {
+        return Result<std::string>::failure("failed to open bash window");
+    }
+    return std::string("bash (new window)");
 }
 
 Result<std::string> spawn_macos_terminal(std::string_view shell_cmd, const std::string* handoff_tag) {
@@ -746,6 +818,88 @@ std::string agent_shell_command(AgentKind agent, const std::filesystem::path& bi
     return join_strings(work, " && ");
 }
 
+std::string agent_powershell_script(AgentKind agent, const std::filesystem::path& bin, const std::filesystem::path& prompt_path,
+                                    const std::filesystem::path* cwd, const std::vector<std::string>& extra_args, GrokLaunchMode grok_mode) {
+    std::vector<std::string> lines;
+    lines.emplace_back("# Generated by lagoon — agent launch handoff");
+    if (cwd != nullptr) {
+        lines.push_back("Set-Location -LiteralPath " + powershell_single_quote(path_to_utf8(*cwd)));
+    }
+    const std::string boot = bootstrap_message(prompt_path);
+    std::vector<std::string> args;
+    auto append_extra = [&]() {
+        for (const auto& arg : extra_args) {
+            args.push_back(arg);
+        }
+    };
+    if (agent == AgentKind::Grok) {
+        if (cwd != nullptr) {
+            args.emplace_back("--cwd");
+            args.push_back(path_to_utf8(*cwd));
+        }
+        append_extra();
+        if (grok_mode == GrokLaunchMode::Run) {
+            args.emplace_back("--prompt-file");
+            args.push_back(path_to_utf8(prompt_path));
+            args.emplace_back("--verbatim");
+        } else {
+            args.emplace_back("--fullscreen");
+            args.emplace_back("--verbatim");
+            args.push_back(boot);
+        }
+    } else if (agent == AgentKind::Codex) {
+        if (cwd != nullptr) {
+            args.emplace_back("-C");
+            args.push_back(path_to_utf8(*cwd));
+        }
+        append_extra();
+        args.push_back(boot);
+    } else if (agent == AgentKind::Claude) {
+        append_extra();
+        if (cwd != nullptr) {
+            args.emplace_back("--add-dir");
+            args.push_back(path_to_utf8(*cwd));
+        }
+        args.push_back(boot);
+    } else if (agent == AgentKind::Cursor) {
+        if (!arg_present(extra_args, "--approve-mcps")) {
+            args.emplace_back("--approve-mcps");
+        }
+        if (!arg_present(extra_args, "--trust")) {
+            args.emplace_back("--trust");
+        }
+        append_extra();
+        args.push_back(boot);
+    } else if (agent == AgentKind::OpenCode) {
+        if (!arg_present(extra_args, "--auto")) {
+            args.emplace_back("--auto");
+        }
+        append_extra();
+        args.emplace_back("--prompt");
+        args.push_back(boot);
+    } else {
+        append_extra();
+        if (cwd != nullptr) {
+            args.emplace_back("--add-dir");
+            args.push_back(path_to_utf8(*cwd));
+        }
+        args.emplace_back("--prompt-interactive");
+        args.push_back(boot);
+    }
+    std::string invoke = "& " + powershell_single_quote(path_to_utf8(bin));
+    for (const auto& arg : args) {
+        invoke.push_back(' ');
+        invoke += powershell_single_quote(arg);
+    }
+    lines.push_back(std::move(invoke));
+    if (agent == AgentKind::Grok && grok_mode == GrokLaunchMode::Run) {
+        lines.emplace_back("$status = $LASTEXITCODE");
+        lines.emplace_back("Write-Host \"\"");
+        lines.emplace_back("Write-Host \"[lagoon] agent exited $status\"");
+    }
+    return join_strings(lines, "\n") + "\n";
+}
+
 std::string grok_shell_command(const std::filesystem::path& bin, GrokLaunchMode mode, const std::filesystem::path& prompt_path, const std::filesystem::path* cwd,
                                const std::vector<std::string>& extra_args) {
     return agent_shell_command(AgentKind::Grok, bin, prompt_path, cwd, extra_args, mode);
@@ -770,6 +924,23 @@ Result<std::filesystem::path> write_run_script_tagged(std::string_view shell_cmd
         const auto untagged = home / "last-agent-run.command";
         (void)write_text_file(untagged, body);
         chmod_runnable(untagged);
+    }
+    return path;
+}
+
+Result<std::filesystem::path> write_windows_run_script_tagged(std::string_view ps_script, const std::string* tag) {
+    const auto home = chaos_home();
+    std::string trimmed;
+    if (tag != nullptr) {
+        trimmed = trim_copy(*tag);
+    }
+    const auto path = trimmed.empty() ? home / "last-agent-run.ps1" : home / ("last-agent-run-" + trimmed + ".ps1");
+    auto wrote = write_text_file(path, ps_script);
+    if (!wrote) {
+        return Result<std::filesystem::path>::failure(wrote.message());
+    }
+    if (!trimmed.empty()) {
+        (void)write_text_file(home / "last-agent-run.ps1", ps_script);
     }
     return path;
 }
@@ -820,8 +991,19 @@ Result<LaunchReport> launch_agent_tagged(AgentKind agent, std::string_view promp
     if (!prompt_path) {
         return Result<LaunchReport>::failure(prompt_path.message());
     }
-    const std::string shell = agent_shell_command(agent, bin.value(), prompt_path.value(), effective ? &*effective : nullptr, extra_args, grok_mode);
-    auto host = spawn_in_new_terminal_tagged(terminal, shell, handoff_tag);
+    const TerminalHost resolved_host = terminal == TerminalHost::Auto ? detect_host() : terminal;
+    Result<std::string> host = Result<std::string>::failure("failed to launch terminal");
+    if (resolved_host == TerminalHost::Windows) {
+        const std::string ps_script = agent_powershell_script(agent, bin.value(), prompt_path.value(), effective ? &*effective : nullptr, extra_args, grok_mode);
+        auto script = write_windows_run_script_tagged(ps_script, handoff_tag);
+        if (!script) {
+            return Result<LaunchReport>::failure(script.message());
+        }
+        host = spawn_windows_ps1(script.value());
+    } else {
+        const std::string shell = agent_shell_command(agent, bin.value(), prompt_path.value(), effective ? &*effective : nullptr, extra_args, grok_mode);
+        host = spawn_in_new_terminal_tagged(resolved_host, shell, handoff_tag);
+    }
     if (!host) {
         return Result<LaunchReport>::failure(host.message());
     }

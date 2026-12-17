@@ -477,9 +477,9 @@ std::string App::frame(int rows, int cols) {
             }
         }
         const std::string add_bit = !quick || trim_copy(*quick).empty() ? "add:off" : "add:on";
-        const std::string title = " Prompt  ·  " + templates.default_id() + "  ·  batch " + batch_summary() + "  ·  " + templates.provenance_model() + "/" +
-                                  templates.provenance_reasoning() + " " + templates.provenance_harness() + "  ·  drafts:" + std::string(near_miss ? "on" : "off") +
-                                  "  decompiler:" + std::string(ghidra ? "on" : "off") + "  ·  " + add_bit;
+        const std::string title = " Prompt  ·  " + templates.default_id() + "  ·  batch " + batch_summary() + "  ·  " + templates.provenance_reasoning() + " " +
+                                  templates.provenance_harness() + "  ·  drafts:" + std::string(near_miss ? "on" : "off") + "  decompiler:" +
+                                  std::string(ghidra ? "on" : "off") + "  ·  " + add_bit;
         const Tone frame = active_empty ? border_tone : Tone{Palette::batch, Palette::bg, false};
         const Rect inner = canvas.box(body, title, frame, paper);
         if (!inner.empty()) {
@@ -546,8 +546,6 @@ std::string App::frame(int rows, int cols) {
         std::vector<Hint> context;
         if (agent_picker) {
             global = {{"j/k", "select agent"}, {"enter", "launch"}, {"d", "set default"}, {"esc", "close"}};
-        } else if (model_picker) {
-            global = {{"j/k", "select model"}, {"enter", "use model"}, {"esc", "close"}};
         } else if (searching) {
             global = {{"type", "filter"}, {"enter", "apply"}, {"esc", "cancel search"}};
         } else {
@@ -557,7 +555,7 @@ std::string App::frame(int rows, int cols) {
             } else if (screen == Screen::Priorities) {
                 context = {{"↑/↓", "move"}, {"n", "list"}, {"enter", "overview"}, {"b", "batch"}, {",/.+", "slots"}, {"S-b", "clear-all"}, {"pgup", "detail"}};
             } else if (screen == Screen::Prompt) {
-                context = {{"j/k", "scroll"}, {"a", "add note"}, {"t", "template"}, {"m", "model"}, {"d/h", "drafts"}, {"c", "copy"}, {"g", "launch"}, {"S-g", "agents"}};
+                context = {{"j/k", "scroll"}, {"a", "add note"}, {"t", "template"}, {"d/h", "drafts"}, {"c", "copy"}, {"g", "launch"}, {"S-g", "agents"}};
             } else if (screen == Screen::Claims) {
                 context = {{"i/o", "sign in/out"}, {"L", "claim sel"}, {"A", "claim all"}, {"y/x", "renew/release"}, {"r", "refresh"}};
             }
@@ -619,14 +617,6 @@ std::string App::frame(int rows, int cols) {
         }
         overlay(" agents ", lines, agent_sel);
     }
-    if (model_picker) {
-        std::vector<std::string> lines;
-        const std::size_t start = model_sel > 8 ? model_sel - 8 : 0;
-        for (std::size_t index = start; index < provenance_model_count && index < start + 16; ++index) {
-            lines.push_back(std::string(index == model_sel ? "› " : "  ") + provenance_models[index].label + "  " + provenance_models[index].slug);
-        }
-        overlay(" model ", lines, model_sel > 8 ? 8 : model_sel);
-    }
     if (help) {
         const char* help_lines[] = {
             "lagoon — keyboard reference",
@@ -653,7 +643,7 @@ std::string App::frame(int rows, int cols) {
             "  n           cycle the list     enter jump back to that function",
             "",
             "PROMPT",
-            "  j/k         scroll     t template     m model     g launch     S-g agents",
+            "  j/k         scroll     t template     g launch     S-g agents",
         };
         std::vector<std::string> lines;
         for (const char* line : help_lines) {

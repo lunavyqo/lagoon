@@ -562,9 +562,17 @@ std::optional<std::filesystem::path> which_cmd(std::string_view name) {
 #ifdef _WIN32
     const char sep = ';';
     const std::string suffixes[] = {".exe", ".cmd", ".bat", ""};
+    auto exists_file = [](const std::filesystem::path& candidate) {
+        const DWORD attrs = GetFileAttributesW(candidate.c_str());
+        return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    };
 #else
     const char sep = ':';
     const std::string suffixes[] = {""};
+    auto exists_file = [](const std::filesystem::path& candidate) {
+        std::error_code error;
+        return std::filesystem::is_regular_file(candidate, error);
+    };
 #endif
     std::size_t start = 0;
     const std::string& path = *path_env;
@@ -574,8 +582,7 @@ std::optional<std::filesystem::path> which_cmd(std::string_view name) {
         if (!dir.empty()) {
             for (const auto& suffix : suffixes) {
                 const auto candidate = path_from_utf8(dir) / (std::string(name) + suffix);
-                std::error_code error;
-                if (std::filesystem::is_regular_file(candidate, error)) {
+                if (exists_file(candidate)) {
                     return candidate;
                 }
             }

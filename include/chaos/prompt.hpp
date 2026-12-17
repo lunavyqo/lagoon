@@ -30,7 +30,6 @@ struct PromptOptions {
     std::optional<std::filesystem::path> ghidra_dir;
     std::optional<std::filesystem::path> hexrays_dir;
     std::optional<std::filesystem::path> local_repo;
-    std::optional<std::string> provenance_model;
     std::optional<std::string> provenance_reasoning;
     std::optional<std::string> provenance_harness;
     std::optional<std::string> quick_addition;
