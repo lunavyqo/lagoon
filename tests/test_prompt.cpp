@@ -65,7 +65,7 @@ TEST_CASE("stock prompt shape and quick addition") {
     CHECK(text.find("WHO vs HOW vs ATTEMPT TREE") != std::string::npos);
     CHECK(text.find("BEFORE YOU FINISH") != std::string::npos);
     CHECK(text.find("EXPERIMENTAL —") == std::string::npos);
-    CHECK(text.find("model: \"grok-4.5\"") != std::string::npos);
+    CHECK(text.find("model: \"<your-model-slug>\"") != std::string::npos);
     CHECK(text.find("reasoning: \"high\"") != std::string::npos);
     CHECK(text.find("harness: \"grok-build\"") != std::string::npos);
 

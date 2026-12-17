@@ -53,6 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **Prompt model selector.** Removed the hardcoded `provenance_models` list,
+  the TUI `m` model picker overlay, and `provenance_model` config prefill;
+  agents report their own model slug in `MATCH_RESULT.matchProvenance`.
+
 - **C++ migrate.** There is no Match / C++ migrate switch, no
   `lagoon-cpp-migrate` template, and no `lagoon list --priority cpp-phase1`.
   Overview and Priorities show the match lists. The match prompt stays

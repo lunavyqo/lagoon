@@ -49,24 +49,18 @@ On the **Prompt** page (`4`):
 
 ### Provenance pickers (MATCH_RESULT)
 
-On the Prompt page, **model / reasoning / harness** are pickers so you do not retype
+On the Prompt page, **reasoning / harness** are pickers so you do not retype
 them into every try. Selection is saved in `~/.config/lagoon/config.toml` and
-prefilled into the stock `MATCH_RESULT.matchProvenance` block.
+prefilled into the stock `MATCH_RESULT.matchProvenance` block; agents fill in
+their own model slug.
 
 | Setting | Source | Keys |
 |---------|--------|------|
-| **model** | Fixed built-in list (picker menu) | **`m`** open · j/k · enter |
-| **reasoning** | Fixed: `high` · `medium` · `low` · `none` | `y` |
+| **reasoning** | Fixed: `max` · `xhigh` · `high` · `medium` · `low` · `none` | `y` |
 | **harness** | Fixed presets (not free-form) | `w` |
-
-Models (display → slug): Grok 4.5, Composer 2.5, Claude Sonnet 5,
-Claude Opus 4.8/4.7/4.6, Claude Fable 5, GPT 5.6 Luna/Terra/Sol,
-DeepSeek V4 Flash/Pro, GLM 5.2, Kimi K3, Hy3, StepFun 3.7, Muse Spark 1.1,
-Gemini 3.5 Pro/Flash.
 
 ```toml
 # ~/.config/lagoon/config.toml (written automatically by the TUI)
-provenance_model = "grok-4.5"
 provenance_reasoning = "high"
 provenance_harness = "grok-build"
 ```

@@ -89,8 +89,8 @@ lagoon templates default short
 Prompt templates: [`docs/prompt-templates.md`](docs/prompt-templates.md). In the
 TUI Prompt page: **`t`** cycles, **`n`** new template, **`e`** edit current
 user template (`$EDITOR`/`nano`), **`Shift+t`** sets the default. For
-match provenance, **`m`** opens the model picker; **`y`** / **`w`**
-cycle reasoning · harness (prefilled into `MATCH_RESULT`).
+match provenance, **`y`** / **`w`** cycle reasoning · harness (prefilled into
+`MATCH_RESULT`; agents fill in their own model slug).
 
 ### Claims (optional, pluggable)
 

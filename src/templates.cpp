@@ -76,9 +76,6 @@ std::optional<std::string> read_string(const toml::table& table, const char* key
 }
 
 void normalize_provenance_config(UserConfig& config) {
-    if (!config.provenance_model || !provenance_model_index(*config.provenance_model)) {
-        config.provenance_model = provenance_models[0].slug;
-    }
     if (!contains_level(std::begin(provenance_reasoning_levels), std::end(provenance_reasoning_levels), config.provenance_reasoning)) {
         config.provenance_reasoning = "high";
     }
@@ -349,22 +346,6 @@ bool is_builtin_template_id(std::string_view id) {
     return key == builtin_template_id;
 }
 
-std::optional<std::size_t> provenance_model_index(std::string_view slug) {
-    for (std::size_t index = 0; index < provenance_model_count; ++index) {
-        if (slug == provenance_models[index].slug) {
-            return index;
-        }
-    }
-    return std::nullopt;
-}
-
-std::string provenance_model_label_for(std::string_view slug) {
-    if (const auto index = provenance_model_index(slug)) {
-        return provenance_models[*index].label;
-    }
-    return std::string(slug);
-}
-
 UserConfig load_user_config(const std::filesystem::path& path) {
     UserConfig config;
     auto text = read_text_file(path);
@@ -395,7 +376,6 @@ UserConfig load_user_config(const std::filesystem::path& path) {
             config.agent_isolate_worktrees = *value;
         }
         config.grok_terminal = read_string(table, "grok_terminal");
-        config.provenance_model = read_string(table, "provenance_model");
         if (auto value = table["provenance_reasoning"].value<std::string>(); value && !value->empty()) {
             config.provenance_reasoning = *value;
         }
@@ -428,7 +408,6 @@ Result<void> save_user_config(const std::filesystem::path& path, const UserConfi
     write_optional(out, "grok_default_repo", config.grok_default_repo);
     out << "agent_isolate_worktrees = " << (config.agent_isolate_worktrees ? "true" : "false") << '\n';
     write_optional(out, "grok_terminal", config.grok_terminal);
-    write_optional(out, "provenance_model", config.provenance_model);
     out << "provenance_reasoning = " << toml_basic(config.provenance_reasoning) << '\n';
     out << "provenance_harness = " << toml_basic(config.provenance_harness) << '\n';
     return write_text_file(path, out.str());
@@ -663,15 +642,6 @@ Result<void> TemplateStore::set_default_agent(std::string_view agent_id) {
     return save_user_config(config_path, config);
 }
 
-std::string TemplateStore::provenance_model() const {
-    if (config.provenance_model && provenance_model_index(*config.provenance_model)) {
-        return *config.provenance_model;
-    }
-    return provenance_models[0].slug;
-}
-
-std::string TemplateStore::provenance_model_label() const { return provenance_model_label_for(provenance_model()); }
-
 std::string TemplateStore::provenance_reasoning() const {
     if (contains_level(std::begin(provenance_reasoning_levels), std::end(provenance_reasoning_levels), config.provenance_reasoning)) {
         return config.provenance_reasoning;
@@ -684,18 +654,6 @@ std::string TemplateStore::provenance_harness() const {
         return config.provenance_harness;
     }
     return "grok-build";
-}
-
-Result<std::string> TemplateStore::set_provenance_model(std::string_view slug) {
-    if (!provenance_model_index(slug)) {
-        return Result<std::string>::failure("unknown model slug '" + std::string(slug) + "'");
-    }
-    config.provenance_model = std::string(slug);
-    auto saved = save_user_config(config_path, config);
-    if (!saved) {
-        return Result<std::string>::failure(saved.message());
-    }
-    return provenance_model();
 }
 
 Result<std::string> TemplateStore::cycle_provenance_reasoning(int delta) {

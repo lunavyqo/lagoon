@@ -445,7 +445,6 @@ struct App {
     bool searching = false;
     bool quick_edit = false;
     bool agent_picker = false;
-    bool model_picker = false;
     std::string status;
     std::string search;
     std::string prompt_text;
@@ -453,7 +452,6 @@ struct App {
     std::size_t list_sel = 0;
     std::size_t module_sel = 0;
     std::size_t agent_sel = 0;
-    std::size_t model_sel = 0;
     int prompt_scroll = 0;
     int detail_scroll = 0;
     int list_scroll = 0;
@@ -526,7 +524,6 @@ PromptOptions App::options() const {
             opts.local_repo = path;
         }
     }
-    opts.provenance_model = templates.provenance_model();
     opts.provenance_reasoning = templates.provenance_reasoning();
     opts.provenance_harness = templates.provenance_harness();
     opts.quick_addition = quick;
@@ -869,29 +866,6 @@ void App::on_key(const Key& key) {
         }
         return;
     }
-    if (model_picker) {
-        if (key.code == Key::Code::Esc || lower == 'q') {
-            model_picker = false;
-        } else if (key.code == Key::Code::Up || lower == 'k') {
-            model_sel = model_sel == 0 ? provenance_model_count - 1 : model_sel - 1;
-        } else if (key.code == Key::Code::Down || lower == 'j') {
-            model_sel = (model_sel + 1) % provenance_model_count;
-        } else if (key.code == Key::Code::PageUp) {
-            model_sel = model_sel > 5 ? model_sel - 5 : 0;
-        } else if (key.code == Key::Code::PageDown) {
-            model_sel = std::min(provenance_model_count - 1, model_sel + 5);
-        } else if (key.code == Key::Code::Home) {
-            model_sel = 0;
-        } else if (key.code == Key::Code::End) {
-            model_sel = provenance_model_count - 1;
-        } else if (key.code == Key::Code::Enter) {
-            auto saved = templates.set_provenance_model(provenance_models[model_sel].slug);
-            status = saved ? "Model " + saved.value() : saved.message();
-            model_picker = false;
-            rebuild_prompt();
-        }
-        return;
-    }
     auto edit_key = [&](std::string& buffer, bool& active, auto commit) {
         if (key.code == Key::Code::Esc) {
             active = false;
@@ -1179,13 +1153,6 @@ void App::on_key(const Key& key) {
         status = ghidra ? "Decompiler drafts on" : "Decompiler drafts off";
         return;
     }
-    if (lower == 'm' && screen == Screen::Prompt) {
-        model_picker = true;
-        if (const auto index = provenance_model_index(templates.provenance_model())) {
-            model_sel = *index;
-        }
-        return;
-    }
     if (lower == 'y' && screen == Screen::Prompt) {
         auto next = templates.cycle_provenance_reasoning(1);
         status = next ? "Reasoning " + next.value() : next.message();
@@ -1233,11 +1200,11 @@ void App::on_key(const Key& key) {
         rebuild();
         return;
     }
-    if (screen == Screen::Prompt && !searching && !quick_edit && !model_picker && (key.code == Key::Code::Up || lower == 'k')) {
+    if (screen == Screen::Prompt && !searching && !quick_edit && (key.code == Key::Code::Up || lower == 'k')) {
         prompt_scroll = std::max(0, prompt_scroll - 1);
         return;
     }
-    if (screen == Screen::Prompt && !searching && !quick_edit && !model_picker && (key.code == Key::Code::Down || lower == 'j')) {
+    if (screen == Screen::Prompt && !searching && !quick_edit && (key.code == Key::Code::Down || lower == 'j')) {
         ++prompt_scroll;
         return;
     }

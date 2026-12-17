@@ -247,16 +247,11 @@ TEST_CASE("templates") {
     CHECK(body.value().find("name = \"My Copy\"") != std::string::npos);
     CHECK(body.value().find("section_disasm") != std::string::npos);
     CHECK_FALSE(chaos::sanitize_template_id("bad id").ok());
-    CHECK(chaos::provenance_model_count == 21);
-    CHECK(store.provenance_model() == "grok-4.5");
-    CHECK(store.provenance_model_label() == "Grok 4.5");
     CHECK(store.provenance_reasoning() == "high");
     CHECK(store.provenance_harness() == "grok-build");
-    REQUIRE(store.set_provenance_model("claude-opus-4.8").ok());
     CHECK(store.cycle_provenance_reasoning(1).value() == "medium");
     CHECK(store.cycle_provenance_harness(1).value() == "cursor-agent");
     auto saved = chaos::load_user_config(store.config_path);
-    CHECK(saved.provenance_model == "claude-opus-4.8");
     CHECK(saved.provenance_reasoning == "medium");
     CHECK(saved.provenance_harness == "cursor-agent");
     chaos::unset_env_var("LAGOON_HOME");
