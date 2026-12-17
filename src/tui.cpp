@@ -454,7 +454,6 @@ struct App {
     std::size_t module_sel = 0;
     std::size_t agent_sel = 0;
     std::size_t model_sel = 0;
-    std::size_t batch_slot = 0;
     int prompt_scroll = 0;
     int detail_scroll = 0;
     int list_scroll = 0;
@@ -470,7 +469,7 @@ struct App {
     std::optional<ClaimsSession> session = ClaimsSession::load();
     std::optional<std::string> local_repo;
     std::unordered_map<std::string, std::string> locked;
-    std::vector<std::vector<std::string>> batches{{}};
+    BatchSlots batches;
     std::vector<std::string> visible;
     std::vector<std::string> module_names;
     std::vector<ModuleAgg> module_aggs;
@@ -652,10 +651,8 @@ void App::rebuild_prompt() {
         }
         items.push_back(std::move(item));
     };
-    if (batch_slot < batches.size()) {
-        for (const auto& id : batches[batch_slot]) {
-            add(id);
-        }
+    for (const auto& id : batches.current()) {
+        add(id);
     }
     const auto project = project_config();
     const auto rendered = templates.render(templates.default_id(), project, items, options());
@@ -746,19 +743,16 @@ void App::toggle_batch() {
             return;
         }
     }
-    auto& slot = batches[batch_slot];
-    const auto it = std::find(slot.begin(), slot.end(), function->id);
-    if (it != slot.end()) {
-        slot.erase(it);
-        status = "Removed from batch " + std::to_string(batch_slot + 1);
-        return;
+    const auto [added, slot_number] = batches.toggle(function->id);
+    if (!added) {
+        status = "Removed from batch " + std::to_string(slot_number);
+    } else {
+        status = "Batched " + function->name + " · slot " + std::to_string(slot_number);
     }
-    if (slot.size() >= batch_max) {
-        batches.insert(batches.begin() + static_cast<std::ptrdiff_t>(batch_slot + 1), {});
-        ++batch_slot;
+    if (screen == Screen::Prompt) {
+        prompt_scroll = 0;
+        rebuild_prompt();
     }
-    batches[batch_slot].push_back(function->id);
-    status = "Batched " + function->name + " · slot " + std::to_string(batch_slot + 1);
 }
 
 void App::launch(AgentKind kind) {
@@ -813,7 +807,7 @@ void App::launch(AgentKind kind) {
             mode = *parsed;
         }
     }
-    const std::string tag = "batch" + std::to_string(batch_slot + 1);
+    const std::string tag = "batch" + std::to_string(batches.active + 1);
     auto report = launch_agent_tagged(kind, prompt_text, override_bin, std::move(cwd), *extra, host, mode, &tag);
     status = report ? std::string(agent_label(kind)) + " · " + report.value().terminal : report.message();
 }
@@ -999,7 +993,7 @@ void App::on_key(const Key& key) {
         return;
     }
     if (lower == 'c' && !key.shift) {
-        if (batch_slot >= batches.size() || batches[batch_slot].empty()) {
+        if (batches.current().empty()) {
             status = "Nothing to copy · active batch empty (press b to add · ,/. switch)";
             return;
         }
@@ -1024,19 +1018,30 @@ void App::on_key(const Key& key) {
         return;
     }
     if (key.ch == ',' || key.ch == '<') {
-        batch_slot = batch_slot == 0 ? batches.size() - 1 : batch_slot - 1;
-        status = "Batch slot " + std::to_string(batch_slot + 1);
+        const auto slot_number = batches.prev();
+        status = "Batch slot " + std::to_string(slot_number);
+        if (screen == Screen::Prompt) {
+            prompt_scroll = 0;
+            rebuild_prompt();
+        }
         return;
     }
     if (key.ch == '.' || key.ch == '>') {
-        batch_slot = (batch_slot + 1) % batches.size();
-        status = "Batch slot " + std::to_string(batch_slot + 1);
+        const auto slot_number = batches.next();
+        status = "Batch slot " + std::to_string(slot_number);
+        if (screen == Screen::Prompt) {
+            prompt_scroll = 0;
+            rebuild_prompt();
+        }
         return;
     }
     if (key.ch == '+' || key.ch == '=') {
-        batches.insert(batches.begin() + static_cast<std::ptrdiff_t>(batch_slot + 1), {});
-        ++batch_slot;
-        status = "New batch slot " + std::to_string(batch_slot + 1);
+        const auto slot_number = batches.open_new();
+        status = "New batch slot " + std::to_string(slot_number);
+        if (screen == Screen::Prompt) {
+            prompt_scroll = 0;
+            rebuild_prompt();
+        }
         return;
     }
     if (lower == 'l' && key.shift) {
@@ -1047,16 +1052,19 @@ void App::on_key(const Key& key) {
     }
     if (lower == 'a' && key.shift && screen != Screen::Prompt) {
         std::vector<std::string> ids;
-        for (const auto& slot : batches) {
+        for (const auto& slot : batches.slots) {
             ids.insert(ids.end(), slot.begin(), slot.end());
         }
         claim_ids(ids);
         return;
     }
     if ((lower == 'b' && key.shift) || (key.code == Key::Code::Backspace && key.shift)) {
-        batches = {{}};
-        batch_slot = 0;
+        batches.clear_all();
         status = "Batches cleared";
+        if (screen == Screen::Prompt) {
+            prompt_scroll = 0;
+            rebuild_prompt();
+        }
         return;
     }
     if (lower == 'b' && !key.shift) {

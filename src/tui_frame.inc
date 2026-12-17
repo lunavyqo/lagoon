@@ -1,26 +1,13 @@
 std::string App::batch_summary() const {
-    const auto current = batch_slot < batches.size() ? batches[batch_slot].size() : 0;
-    if (batches.size() <= 1) {
+    const auto current = batches.current().size();
+    if (batches.slot_count() <= 1) {
         return std::to_string(current) + "/" + std::to_string(batch_max);
     }
-    std::size_t total = 0;
-    for (const auto& slot : batches) {
-        total += slot.size();
-    }
-    return std::to_string(batch_slot + 1) + "/" + std::to_string(batches.size()) + " · " + std::to_string(current) + "/" + std::to_string(batch_max) + " (" +
-           std::to_string(total) + " fn)";
+    return std::to_string(batches.active + 1) + "/" + std::to_string(batches.slot_count()) + " · " + std::to_string(current) + "/" + std::to_string(batch_max) + " (" +
+           std::to_string(batches.total_items()) + " fn)";
 }
 
-std::optional<std::pair<std::size_t, std::size_t>> App::batch_at(const std::string& id) const {
-    for (std::size_t batch = 0; batch < batches.size(); ++batch) {
-        for (std::size_t pos = 0; pos < batches[batch].size(); ++pos) {
-            if (batches[batch][pos] == id) {
-                return std::make_pair(batch + 1, pos + 1);
-            }
-        }
-    }
-    return std::nullopt;
-}
+std::optional<std::pair<std::size_t, std::size_t>> App::batch_at(const std::string& id) const { return batches.find(id); }
 
 std::string pad_field(std::string text, int width, bool right) {
     const int used = ui::utf8_cols(text);
@@ -264,9 +251,9 @@ std::string App::frame(int rows, int cols) {
             return std::string(" select a function above ");
         }
         if (const auto at = batch_at(function->id)) {
-            const auto slot_len = at->first > 0 && at->first <= batches.size() ? batches[at->first - 1].size() : 0;
+            const auto slot_len = at->first > 0 && at->first <= batches.slots.size() ? batches.slots[at->first - 1].size() : 0;
             return " BATCHED [" + std::to_string(at->first) + ":" + std::to_string(at->second) + "]  ·  batch " + std::to_string(at->first) + "/" +
-                   std::to_string(batches.size()) + "  ·  " + std::to_string(at->second) + "/" + std::to_string(slot_len) + " ";
+                   std::to_string(batches.slot_count()) + "  ·  " + std::to_string(at->second) + "/" + std::to_string(slot_len) + " ";
         }
         const auto lock = locked.find(function->id);
         if (lock != locked.end()) {
@@ -275,11 +262,7 @@ std::string App::frame(int rows, int cols) {
                 return " LOCKED by " + lock->second + "  ·  cannot batch others' claims  ·  pick free work ";
             }
         }
-        std::size_t total = 0;
-        for (const auto& slot : batches) {
-            total += slot.size();
-        }
-        if (total == 0) {
+        if (batches.total_items() == 0) {
             return " not in batch  ·  " + batch_summary() + "  ·  Prompt uses active batch only ";
         }
         return " not in batch  ·  " + batch_summary() + " ";
@@ -351,7 +334,7 @@ std::string App::frame(int rows, int cols) {
             if (!member) {
                 return std::string();
             }
-            if (batches.size() <= 1) {
+            if (batches.slot_count() <= 1) {
                 return "[B" + std::to_string(member->second) + "]";
             }
             return "[" + std::to_string(member->first) + ":" + std::to_string(member->second) + "]";
@@ -398,7 +381,7 @@ std::string App::frame(int rows, int cols) {
         }
         std::size_t batched_here = 0;
         if (module_sel < module_names.size()) {
-            for (const auto& slot : batches) {
+            for (const auto& slot : batches.slots) {
                 for (const auto& id : slot) {
                     const auto* function = db->find_by_id(id);
                     if (function != nullptr && function->module == module_names[module_sel]) {
@@ -422,7 +405,7 @@ std::string App::frame(int rows, int cols) {
             if (!member) {
                 return std::string();
             }
-            if (batches.size() <= 1) {
+            if (batches.slot_count() <= 1) {
                 return "[B" + std::to_string(member->second) + "]";
             }
             return "[" + std::to_string(member->first) + ":" + std::to_string(member->second) + "]";
@@ -477,10 +460,10 @@ std::string App::frame(int rows, int cols) {
             paint_detail(panes[1]);
         }
     } else if (!body.empty() && screen == Screen::Prompt) {
-        const bool active_empty = batch_slot >= batches.size() || batches[batch_slot].empty();
+        const auto& ids = batches.current();
+        const bool active_empty = ids.empty();
         std::string roster = active_empty ? "batch empty — overflow past 16 opens batch 2+" : std::string();
         if (!active_empty && db) {
-            const auto& ids = batches[batch_slot];
             for (std::size_t index = 0; index < ids.size(); ++index) {
                 const auto* function = db->find_by_id(ids[index]);
                 if (function == nullptr) {
@@ -489,8 +472,8 @@ std::string App::frame(int rows, int cols) {
                 if (!roster.empty()) {
                     roster += "  ·  ";
                 }
-                roster += batches.size() <= 1 ? "[B" + std::to_string(index + 1) + "] " + function->name
-                                              : "[" + std::to_string(batch_slot + 1) + ":" + std::to_string(index + 1) + "] " + function->name;
+                roster += batches.slot_count() <= 1 ? "[B" + std::to_string(index + 1) + "] " + function->name
+                                                    : "[" + std::to_string(batches.active + 1) + ":" + std::to_string(index + 1) + "] " + function->name;
             }
         }
         const std::string add_bit = !quick || trim_copy(*quick).empty() ? "add:off" : "add:on";
