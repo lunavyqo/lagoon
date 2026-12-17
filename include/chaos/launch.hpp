@@ -57,12 +57,15 @@ inline constexpr const char* agent_worktree_dir = ".lagoon-worktrees";
 [[nodiscard]] std::string applescript_string(std::string_view text);
 [[nodiscard]] std::string agent_shell_command(AgentKind agent, const std::filesystem::path& bin, const std::filesystem::path& prompt_path,
                                               const std::filesystem::path* cwd, const std::vector<std::string>& extra_args, GrokLaunchMode grok_mode);
+[[nodiscard]] std::string agent_powershell_script(AgentKind agent, const std::filesystem::path& bin, const std::filesystem::path& prompt_path,
+                                                  const std::filesystem::path* cwd, const std::vector<std::string>& extra_args, GrokLaunchMode grok_mode);
 [[nodiscard]] std::string grok_shell_command(const std::filesystem::path& bin, GrokLaunchMode mode, const std::filesystem::path& prompt_path,
                                              const std::filesystem::path* cwd, const std::vector<std::string>& extra_args);
 [[nodiscard]] Result<std::string> spawn_in_new_terminal(TerminalHost host, std::string_view shell_cmd);
 [[nodiscard]] Result<std::string> spawn_in_new_terminal_tagged(TerminalHost host, std::string_view shell_cmd, const std::string* handoff_tag);
 [[nodiscard]] Result<std::filesystem::path> write_run_script(std::string_view shell_cmd);
 [[nodiscard]] Result<std::filesystem::path> write_run_script_tagged(std::string_view shell_cmd, const std::string* tag);
+[[nodiscard]] Result<std::filesystem::path> write_windows_run_script_tagged(std::string_view ps_script, const std::string* tag);
 [[nodiscard]] Result<LaunchReport> launch_agent(AgentKind agent, std::string_view prompt, const std::string* bin_override,
                                                 std::optional<std::filesystem::path> repo_cwd, const std::vector<std::string>& extra_args, TerminalHost terminal,
                                                 GrokLaunchMode grok_mode);

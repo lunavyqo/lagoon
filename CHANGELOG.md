@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Windows agent launch (`'"start"' is not recognized`)** — stopped quoting
+  every `CreateProcessW` argument unconditionally and stopped spawning Windows
+  agents through `cmd /c "start" ... bash -lc`. `which_cmd` now recognizes
+  Windows App Execution Aliases (such as `wt.exe`), and Windows agent launches
+  now run a generated `last-agent-run[-tag].ps1` handoff script in a new
+  Windows Terminal tab (or a new PowerShell console via `CREATE_NEW_CONSOLE`).
 - **TUI batch overflow and slot switching crash** — `batches.insert(..., {})`
   resolved to an empty `std::initializer_list`, inserting zero slots while still
   incrementing the active batch index past `batches.size()`. Overflowing past 16
