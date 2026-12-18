@@ -77,6 +77,20 @@ TEST_CASE("provenance json roundtrip") {
     REQUIRE(human_decoded.ok());
     CHECK(human_decoded.value().kind == chaos::ProvenanceKind::Human);
     CHECK(human_decoded.value().by == "ada");
+
+    auto inferred = chaos::match_provenance_from_json(R"({"model":"SWE-2.1","reasoning":"max","harness":"Devin CLI"})");
+    REQUIRE(inferred.ok());
+    CHECK(inferred.value().kind == chaos::ProvenanceKind::Ai);
+    CHECK(inferred.value().model == "SWE-2.1");
+    CHECK(inferred.value().reasoning == "max");
+    CHECK(inferred.value().harness == "Devin CLI");
+    CHECK(inferred.value().summary() == "ai · model=SWE-2.1 · reasoning=max · harness=Devin CLI");
+
+    auto harness_only = chaos::match_provenance_from_json(R"({"kind":"ai","harness":"Grok Build"})");
+    REQUIRE(harness_only.ok());
+    CHECK(harness_only.value().kind == chaos::ProvenanceKind::Ai);
+    CHECK(harness_only.value().model.empty());
+    CHECK(harness_only.value().summary() == "ai · harness=Grok Build");
 }
 
 TEST_CASE("local atlas lives with the checkout") {
