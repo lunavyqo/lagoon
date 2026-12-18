@@ -3,6 +3,7 @@
 #include "chaos/util.hpp"
 
 #include <cctype>
+#include <mutex>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -206,14 +207,97 @@ Result<HttpResponse> curl_request(std::string_view method, std::string_view url,
 
 }  // namespace
 
+namespace {
+
+bool is_raw_github_https(std::string_view url) { return starts_with(url, "https://raw.githubusercontent.com/"); }
+
+struct GitHubAuthState {
+    std::mutex mutex;
+    bool resolved = false;
+    bool preferred = false;
+    std::optional<std::string> token;
+};
+
+GitHubAuthState& github_auth_state() {
+    static GitHubAuthState state;
+    return state;
+}
+
+std::optional<std::string> resolve_github_token() {
+    auto& state = github_auth_state();
+    std::lock_guard lock(state.mutex);
+    if (state.resolved) {
+        return state.token;
+    }
+    state.resolved = true;
+    for (const char* key : {"GITHUB_TOKEN", "GH_TOKEN"}) {
+        if (const auto value = env_var(key)) {
+            const std::string trimmed = trim_copy(*value);
+            if (!trimmed.empty()) {
+                state.token = trimmed;
+                return state.token;
+            }
+        }
+    }
+    if (const auto gh = which_cmd("gh")) {
+        const auto output = run_command(*gh, {"auth", "token"}, nullptr, false);
+        if (output.ok()) {
+            const std::string trimmed = trim_copy(output.out);
+            if (!trimmed.empty()) {
+                state.token = trimmed;
+                return state.token;
+            }
+        }
+    }
+    return state.token;
+}
+
+bool github_auth_preferred() {
+    auto& state = github_auth_state();
+    std::lock_guard lock(state.mutex);
+    return state.preferred;
+}
+
+void set_github_auth_preferred(bool value) {
+    auto& state = github_auth_state();
+    std::lock_guard lock(state.mutex);
+    state.preferred = value;
+}
+
+}  // namespace
+
 Result<HttpClient> build_client() { return HttpClient{}; }
 
-Result<HttpResponse> HttpClient::get(std::string_view url) const {
+Result<HttpResponse> HttpClient::get(std::string_view url, const std::vector<std::pair<std::string, std::string>>& headers) const {
 #ifdef _WIN32
-    return winhttp_request("GET", url, {}, {});
+    return winhttp_request("GET", url, {}, headers);
 #else
-    return curl_request("GET", url, {}, {});
+    return curl_request("GET", url, {}, headers);
 #endif
+}
+
+Result<HttpResponse> HttpClient::get(std::string_view url) const {
+    if (is_raw_github_https(url) && github_auth_preferred()) {
+        if (const auto token = resolve_github_token()) {
+            auto authed = get(url, {{"Authorization", "Bearer " + *token}});
+            if (!authed.ok() || authed.value().status != 401) {
+                return authed;
+            }
+            set_github_auth_preferred(false);
+        }
+    }
+    auto response = get(url, {});
+    if (response.ok() && (response.value().status == 404 || response.value().status == 401 || response.value().status == 403) &&
+        is_raw_github_https(url)) {
+        if (const auto token = resolve_github_token()) {
+            auto authed = get(url, {{"Authorization", "Bearer " + *token}});
+            if (authed.ok() && authed.value().ok()) {
+                set_github_auth_preferred(true);
+                return authed;
+            }
+        }
+    }
+    return response;
 }
 
 Result<HttpResponse> HttpClient::post_json(std::string_view url, std::string_view json_body,

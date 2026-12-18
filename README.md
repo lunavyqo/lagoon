@@ -32,9 +32,10 @@ Unpack and put `lagoon` (or `lagoon.exe`) on your `PATH`.
 
 ## Features
 
-- Load the atlas in the current checkout (`data/lagoon-db.json`, then
-  `lagoon-db.json`, then `docs/lagoon-db.json`), or a path, raw JSON URL, or
-  GitHub repo
+- Load the published atlas from the current checkout's GitHub repository
+  (via `tools/lagoon.config.json` / `lagoon.config.json` `dataUrl`/`github` or
+  its `origin`/`upstream` git remote), or an explicit local path, raw JSON URL,
+  or GitHub repo (`--input` / `--repo`)
 - Overview: modules + functions on top, **detail pane** underneath; **`m`**
   filters all / unmatched only / matched only; **`s`** sorts modules (name,
   most unmatched, fewest unmatched, most functions, most bytes). Name is the
@@ -70,8 +71,9 @@ cmake --build --preset release
 ## Usage
 
 ```bash
-# Interactive TUI. tools/bin/lagoon uses the atlas in that checkout.
+# Interactive TUI. Resolves the published atlas from this checkout's GitHub repo.
 lagoon
+lagoon --branch lagoon-data
 lagoon --input path/to/lagoon-db.json
 lagoon --input https://example.com/lagoon-db.json
 lagoon --repo https://github.com/you/your-decomp

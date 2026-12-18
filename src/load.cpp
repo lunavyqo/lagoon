@@ -104,7 +104,9 @@ Result<std::pair<ChaosDb, DataSource>> load_lagoon_db(const HttpClient& client, 
         return Result<std::pair<ChaosDb, DataSource>>::failure(missing_atlas_message);
     }
     const std::string& input = *request.input;
-    if (input.find("github.com/") != std::string::npos && input.find("raw.githubusercontent.com") == std::string::npos &&
+    const bool looks_like_remote = starts_with(input, "http://") || starts_with(input, "https://") ||
+                                   starts_with(input, "ssh://") || starts_with(input, "git@");
+    if (looks_like_remote && parse_github(input).has_value() && input.find("raw.githubusercontent.com") == std::string::npos &&
         !ends_with(input, ".json")) {
         auto discovered = discover_lagoon_db(client, input, request.branch);
         if (!discovered.ok()) {
@@ -346,6 +348,143 @@ std::filesystem::path checkout_for_atlas(const std::filesystem::path& atlas) {
         }
     }
     return parent.empty() ? std::filesystem::path(".") : parent;
+}
+
+namespace {
+
+bool has_local_config(const std::filesystem::path& dir) {
+    std::error_code error;
+    for (const char* relative : ProjectConfig::local_config_rel_paths) {
+        if (std::filesystem::is_regular_file(dir / path_from_utf8(relative), error)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_git_marker(const std::filesystem::path& dir) {
+    std::error_code error;
+    return std::filesystem::exists(dir / ".git", error);
+}
+
+std::filesystem::path git_program() {
+    if (const auto found = which_cmd("git")) {
+        return *found;
+    }
+    return path_from_utf8("git");
+}
+
+}  // namespace
+
+std::optional<std::filesystem::path> find_checkout_above(const std::filesystem::path& start) {
+    std::error_code error;
+    auto dir = std::filesystem::weakly_canonical(start, error);
+    if (error) {
+        dir = start;
+    }
+    if (std::filesystem::is_regular_file(dir, error)) {
+        dir = dir.parent_path();
+    }
+    for (int depth = 0; depth < 16 && !dir.empty(); ++depth) {
+        if (has_local_config(dir) || has_git_marker(dir)) {
+            return dir;
+        }
+        const auto parent = dir.parent_path();
+        if (parent == dir) {
+            break;
+        }
+        dir = parent;
+    }
+    return std::nullopt;
+}
+
+std::optional<std::filesystem::path> find_project_checkout() {
+    if (const auto value = product_env("LOCAL_REPO")) {
+        const auto path = path_from_utf8(trim_copy(*value));
+        std::error_code error;
+        if (std::filesystem::is_directory(path, error)) {
+            return path;
+        }
+    }
+    std::error_code error;
+    if (const auto cwd = std::filesystem::current_path(error); !error) {
+        if (auto found = find_checkout_above(cwd)) {
+            return found;
+        }
+    }
+    if (const auto executable = this_executable()) {
+        if (auto found = find_checkout_above(*executable)) {
+            return found;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> git_remote_github_url(const std::filesystem::path& checkout) {
+    const auto git = git_program();
+    static constexpr const char* remotes[] = {"origin", "upstream"};
+    for (const char* remote : remotes) {
+        const auto ran = run_command(git, {"-C", path_to_utf8(checkout), "remote", "get-url", remote}, nullptr, false);
+        if (!ran.ok()) {
+            continue;
+        }
+        const std::string raw = trim_copy(ran.out);
+        if (const auto parsed = parse_github(raw)) {
+            return github_repo_url(parsed->first, parsed->second);
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<RepoAtlasTarget> resolve_repo_atlas_in(const std::filesystem::path& checkout) {
+    RepoAtlasTarget target;
+    target.checkout = checkout;
+    if (const auto config = ProjectConfig::load_from_local_repo(checkout)) {
+        if (config->data_url) {
+            const std::string url = trim_copy(*config->data_url);
+            if (starts_with(url, "http://") || starts_with(url, "https://")) {
+                target.data_url = url;
+            }
+        }
+        if (!config->github.empty()) {
+            if (const auto parsed = parse_github(config->github)) {
+                target.repo_url = github_repo_url(parsed->first, parsed->second);
+            }
+        }
+    }
+    if (!target.repo_url) {
+        target.repo_url = git_remote_github_url(checkout);
+    }
+    if (!target.has_remote()) {
+        return std::nullopt;
+    }
+    return target;
+}
+
+std::optional<RepoAtlasTarget> find_project_repo_atlas() {
+    if (const auto value = product_env("LOCAL_REPO")) {
+        const auto path = path_from_utf8(trim_copy(*value));
+        std::error_code error;
+        if (std::filesystem::is_directory(path, error)) {
+            return resolve_repo_atlas_in(path);
+        }
+    }
+    std::error_code error;
+    if (const auto cwd = std::filesystem::current_path(error); !error) {
+        if (const auto checkout = find_checkout_above(cwd)) {
+            if (auto target = resolve_repo_atlas_in(*checkout)) {
+                return target;
+            }
+        }
+    }
+    if (const auto executable = this_executable()) {
+        if (const auto checkout = find_checkout_above(*executable)) {
+            if (auto target = resolve_repo_atlas_in(*checkout)) {
+                return target;
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 }  // namespace chaos

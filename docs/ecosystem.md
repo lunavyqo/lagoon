@@ -337,7 +337,7 @@ flowchart LR
   end
 
   subgraph for_agents["To launch agents well"]
-    LOCAL["checkout that holds lagoon-db.json"]
+    LOCAL["local decomp git checkout"]
     CFG["lagoon-style project text<br/>in atlas project block or config"]
   end
 

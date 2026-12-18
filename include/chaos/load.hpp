@@ -39,7 +39,17 @@ struct LoadRequest {
 [[nodiscard]] Result<std::pair<ChaosDb, DataSource>> load_lagoon_db(const HttpClient& client, const LoadRequest& request);
 
 inline constexpr const char* missing_atlas_message =
-    "no lagoon-db.json next to lagoon (looked beside the executable and the current directory for data/lagoon-db.json, lagoon-db.json, and docs/lagoon-db.json)";
+    "could not determine repository for lagoon-db.json (checked LAGOON_LOCAL_REPO, current directory, and executable directory for lagoon.config.json or a GitHub git remote; pass --repo <url> or --input <path-or-url>)";
+
+struct RepoAtlasTarget {
+    std::filesystem::path checkout;
+    std::optional<std::string> data_url;
+    std::optional<std::string> repo_url;
+
+    [[nodiscard]] bool has_remote() const noexcept {
+        return (data_url && !data_url->empty()) || (repo_url && !repo_url->empty());
+    }
+};
 
 // data/lagoon-db.json, then lagoon-db.json, then docs/lagoon-db.json under root.
 [[nodiscard]] std::optional<std::filesystem::path> find_local_atlas(const std::filesystem::path& root);
@@ -52,6 +62,21 @@ inline constexpr const char* missing_atlas_message =
 
 // The checkout that owns an atlas file. data/ and docs/ sit one level down.
 [[nodiscard]] std::filesystem::path checkout_for_atlas(const std::filesystem::path& atlas);
+
+// Walk up from start looking for a checkout root (tools/lagoon.config.json, lagoon.config.json, or .git).
+[[nodiscard]] std::optional<std::filesystem::path> find_checkout_above(const std::filesystem::path& start);
+
+// Active local checkout: LAGOON_LOCAL_REPO, then current directory, then beside this executable.
+[[nodiscard]] std::optional<std::filesystem::path> find_project_checkout();
+
+// GitHub remote URL (origin, then upstream) for a checkout, normalized to https://github.com/owner/repo.
+[[nodiscard]] std::optional<std::string> git_remote_github_url(const std::filesystem::path& checkout);
+
+// Remote atlas target (dataUrl and/or GitHub repo URL) resolved from a local checkout directory.
+[[nodiscard]] std::optional<RepoAtlasTarget> resolve_repo_atlas_in(const std::filesystem::path& checkout);
+
+// Remote atlas target for the active checkout (LAGOON_LOCAL_REPO, then current directory, then executable).
+[[nodiscard]] std::optional<RepoAtlasTarget> find_project_repo_atlas();
 
 class DetailCache {
 public:

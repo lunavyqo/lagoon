@@ -21,7 +21,18 @@ TEST_CASE("github parse and source equivalence") {
     const auto dotted = chaos::parse_github("https://github.com/tangosdev/sm64ds-decomp.git");
     REQUIRE(dotted.has_value());
     CHECK(dotted->second == "sm64ds-decomp");
+    const auto ssh = chaos::parse_github("git@github.com:tangosdev/sm64ds-decomp.git");
+    REQUIRE(ssh.has_value());
+    CHECK(ssh->first == "tangosdev");
+    CHECK(ssh->second == "sm64ds-decomp");
+    const auto ssh_url = chaos::parse_github("ssh://git@github.com:22/tangosdev/sm64ds-decomp.git");
+    REQUIRE(ssh_url.has_value());
+    CHECK(ssh_url->first == "tangosdev");
+    CHECK(ssh_url->second == "sm64ds-decomp");
+    CHECK_FALSE(chaos::parse_github("https://notgithub.com/owner/repo").has_value());
+    CHECK(chaos::github_repo_url("tangosdev", "sm64ds-decomp") == "https://github.com/tangosdev/sm64ds-decomp");
     CHECK(chaos::sources_equivalent("https://github.com/You/Demo/", "https://github.com/you/demo"));
+    CHECK(chaos::sources_equivalent("git@github.com:You/Demo.git", "https://github.com/you/demo"));
 }
 
 TEST_CASE("details base keeps a trailing separator") {
@@ -416,4 +427,67 @@ TEST_CASE("batch slots non_empty_indices skips empty slots in order") {
     CHECK(non_empty[0] == 0);
     CHECK(non_empty[1] == 2);
     CHECK(non_empty[2] == 3);
+}
+
+TEST_CASE("repo atlas resolution prefers remote config and git remotes over local lagoon-db") {
+    // A local lagoon-db.json alone without lagoon.config.json or a GitHub remote does not resolve.
+    TempDir local_only;
+    REQUIRE(std::filesystem::create_directories(local_only.path / "data"));
+    REQUIRE(chaos::write_text_file(local_only.path / "data" / "lagoon-db.json", "{}\n").ok());
+    CHECK_FALSE(chaos::resolve_repo_atlas_in(local_only.path).has_value());
+
+    // tools/lagoon.config.json supplies dataUrl and github (and finds checkout from nested subdirs).
+    TempDir configured;
+    REQUIRE(std::filesystem::create_directories(configured.path / "tools"));
+    REQUIRE(std::filesystem::create_directories(configured.path / "src" / "module"));
+    REQUIRE(chaos::write_text_file(configured.path / "tools" / "lagoon.config.json",
+                                   R"({"name":"demo","github":"git@github.com:You/Demo.git","dataUrl":"https://example.com/lagoon-db.json"})")
+                .ok());
+    const auto found_checkout = chaos::find_checkout_above(configured.path / "src" / "module");
+    REQUIRE(found_checkout.has_value());
+    CHECK(std::filesystem::weakly_canonical(*found_checkout) == std::filesystem::weakly_canonical(configured.path));
+
+    const auto target = chaos::resolve_repo_atlas_in(*found_checkout);
+    REQUIRE(target.has_value());
+    CHECK(target->data_url == std::optional<std::string>("https://example.com/lagoon-db.json"));
+    CHECK(target->repo_url == std::optional<std::string>("https://github.com/You/Demo"));
+
+    // Git remote lookup resolves SSH origin and falls back to upstream when origin is non-GitHub.
+    if (const auto git = chaos::which_cmd("git")) {
+        TempDir repo;
+        REQUIRE(chaos::run_command(*git, {"-C", chaos::path_to_utf8(repo.path), "init"}, nullptr, false).ok());
+        REQUIRE(chaos::run_command(*git, {"-C", chaos::path_to_utf8(repo.path), "remote", "add", "origin", "git@github.com:org/decomp.git"},
+                                   nullptr, false)
+                    .ok());
+        REQUIRE(std::filesystem::create_directories(repo.path / "data"));
+        REQUIRE(chaos::write_text_file(repo.path / "data" / "lagoon-db.json", "{}\n").ok());
+        REQUIRE(std::filesystem::create_directories(repo.path / "src" / "sub"));
+
+        const auto git_checkout = chaos::find_checkout_above(repo.path / "src" / "sub");
+        REQUIRE(git_checkout.has_value());
+        CHECK(std::filesystem::weakly_canonical(*git_checkout) == std::filesystem::weakly_canonical(repo.path));
+
+        const auto from_origin = chaos::resolve_repo_atlas_in(*git_checkout);
+        REQUIRE(from_origin.has_value());
+        CHECK_FALSE(from_origin->data_url.has_value());
+        CHECK(from_origin->repo_url == std::optional<std::string>("https://github.com/org/decomp"));
+
+        // Non-GitHub origin falls back to GitHub upstream.
+        REQUIRE(chaos::run_command(*git, {"-C", chaos::path_to_utf8(repo.path), "remote", "set-url", "origin", "https://gitlab.com/org/decomp.git"},
+                                   nullptr, false)
+                    .ok());
+        REQUIRE(chaos::run_command(*git, {"-C", chaos::path_to_utf8(repo.path), "remote", "add", "upstream", "https://github.com/up/decomp.git"},
+                                   nullptr, false)
+                    .ok());
+        const auto from_upstream = chaos::resolve_repo_atlas_in(*git_checkout);
+        REQUIRE(from_upstream.has_value());
+        CHECK(from_upstream->repo_url == std::optional<std::string>("https://github.com/up/decomp"));
+
+        // tools/lagoon.config.json github wins over git remote when both exist.
+        REQUIRE(std::filesystem::create_directories(repo.path / "tools"));
+        REQUIRE(chaos::write_text_file(repo.path / "tools" / "lagoon.config.json", R"({"github":"https://github.com/canon/decomp"})").ok());
+        const auto from_config = chaos::resolve_repo_atlas_in(*git_checkout);
+        REQUIRE(from_config.has_value());
+        CHECK(from_config->repo_url == std::optional<std::string>("https://github.com/canon/decomp"));
+    }
 }

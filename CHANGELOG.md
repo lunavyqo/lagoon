@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **TUI `u` atlas refresh for remote URLs** — pressing `u` when loaded from a
+  remote `lagoon-db.json` URL now re-fetches the resolved URL with cache-busting
+  instead of passing the raw URL into GitHub repo discovery.
 - **Windows agent launch (`'"start"' is not recognized`)** — stopped quoting
   every `CreateProcessW` argument unconditionally and stopped spawning Windows
   agents through `cmd /c "start" ... bash -lc`. `which_cmd` now recognizes
@@ -40,6 +43,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `project.setup`.
 
 ### Changed
+
+- **Default atlas lookup fetches from the repository** — running `lagoon`
+  without `--input` or `--repo` now resolves the checkout (`LAGOON_LOCAL_REPO`,
+  current directory, then executable directory) and fetches `lagoon-db.json` from
+  the remote repository (`tools/lagoon.config.json` / `lagoon.config.json`
+  `dataUrl`/`github`, or git `origin`/`upstream` over HTTPS or SSH) instead of
+  reading a local `lagoon-db.json` file. Private GitHub repositories
+  authenticate via `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token` on
+  `raw.githubusercontent.com`. Use `--input <path>` to load a local file
+  explicitly.
 
 - **Schema compatibility with `lagoon-web`** — `project.readFirst` and
   `project.rules` accept both strings and string arrays.

@@ -40,11 +40,31 @@ std::optional<std::pair<std::string, std::string>> parse_github(std::string_view
     while (!text.empty() && text.back() == '/') {
         text.pop_back();
     }
-    const auto index = text.find("github.com/");
+    constexpr std::string_view host_slash = "github.com/";
+    constexpr std::string_view host_colon = "github.com:";
+    std::size_t index = text.find(host_slash);
+    char sep = '/';
+    if (index == std::string::npos) {
+        index = text.find(host_colon);
+        sep = ':';
+    }
     if (index == std::string::npos) {
         return std::nullopt;
     }
-    std::string rest = text.substr(index + std::string("github.com/").size());
+    if (index > 0) {
+        const char prev = text[index - 1];
+        if (prev != '/' && prev != '@' && prev != ':' && prev != '.') {
+            return std::nullopt;
+        }
+    }
+    std::string rest = text.substr(index + host_slash.size());
+    if (sep == ':' && text.find("://") != std::string::npos) {
+        const auto slash = rest.find('/');
+        if (slash == std::string::npos) {
+            return std::nullopt;
+        }
+        rest = rest.substr(slash + 1);
+    }
     std::string owner;
     std::string name;
     std::size_t part = 0;
@@ -72,6 +92,10 @@ std::optional<std::pair<std::string, std::string>> parse_github(std::string_view
         return std::nullopt;
     }
     return std::make_pair(owner, name);
+}
+
+std::string github_repo_url(std::string_view owner, std::string_view name) {
+    return "https://github.com/" + std::string(owner) + "/" + std::string(name);
 }
 
 bool sources_equivalent(std::string_view lhs_in, std::string_view rhs_in) {

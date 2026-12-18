@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <utility>
@@ -118,6 +119,7 @@ struct BatchSlots {
     }
 };
 
-int run_tui(const std::string* input, const std::string* repo, const std::string* branch);
+int run_tui(const std::string* input, const std::string* repo, const std::string* branch,
+            const std::string* preferred_atlas_url = nullptr, const std::filesystem::path* checkout = nullptr);
 
 }  // namespace chaos
