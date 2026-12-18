@@ -159,12 +159,18 @@ ProjectConfig project_from_json(const nlohmann::json& object) {
 
 MatchProvenance provenance_from_json(const nlohmann::json& object) {
     MatchProvenance provenance;
-    const auto kind = json_string_or_empty(object, "kind");
-    if (iequals(kind, "ai")) {
+    const auto kind = trim_copy(json_string_or_empty(object, "kind"));
+    const auto model = json_string_or_empty(object, "model");
+    const auto reasoning = json_string(object, "reasoning");
+    const auto harness = json_string(object, "harness");
+    const bool has_ai_metadata = !trim_copy(model).empty() ||
+                                 (reasoning && !trim_copy(*reasoning).empty()) ||
+                                 (harness && !trim_copy(*harness).empty());
+    if (iequals(kind, "ai") || (kind.empty() && has_ai_metadata)) {
         provenance.kind = ProvenanceKind::Ai;
-        provenance.model = json_string_or_empty(object, "model");
-        provenance.reasoning = json_string(object, "reasoning");
-        provenance.harness = json_string(object, "harness");
+        provenance.model = model;
+        provenance.reasoning = reasoning;
+        provenance.harness = harness;
         provenance.by = json_string(object, "by");
     } else {
         provenance.kind = ProvenanceKind::Human;
@@ -204,11 +210,14 @@ std::string MatchProvenance::summary() const {
         }
         return "human";
     }
-    std::string text = "ai · model=" + model;
-    if (reasoning && !reasoning->empty()) {
+    std::string text = "ai";
+    if (!trim_copy(model).empty()) {
+        text += " · model=" + model;
+    }
+    if (reasoning && !trim_copy(*reasoning).empty()) {
         text += " · reasoning=" + *reasoning;
     }
-    if (harness && !harness->empty()) {
+    if (harness && !trim_copy(*harness).empty()) {
         text += " · harness=" + *harness;
     }
     return text;
@@ -419,7 +428,9 @@ std::string match_provenance_to_json(const MatchProvenance& value) {
     nlohmann::json json = nlohmann::json::object();
     if (value.kind == ProvenanceKind::Ai) {
         json["kind"] = "ai";
-        json["model"] = value.model;
+        if (!value.model.empty()) {
+            json["model"] = value.model;
+        }
         if (value.reasoning) {
             json["reasoning"] = *value.reasoning;
         }

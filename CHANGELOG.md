@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **AI `matchProvenance` parsing and summary formatting** — `matchProvenance`
+  objects that carry `model`, `reasoning`, or `harness` without an explicit
+  `kind` now parse as AI instead of dropping those fields as `human`, and
+  `MatchProvenance::summary()` omits empty `model=` segments when only
+  `harness` is recorded.
 - **TUI `u` atlas refresh for remote URLs** — pressing `u` when loaded from a
   remote `lagoon-db.json` URL now re-fetches the resolved URL with cache-busting
   instead of passing the raw URL into GitHub repo discovery.
