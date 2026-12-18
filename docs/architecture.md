@@ -161,7 +161,7 @@ grouped by **where they live** and **how often you touch them**.
 
 ### A. The checkout
 
-The atlas is `data/lagoon-db.json`, `lagoon-db.json`, or `docs/lagoon-db.json` in the directory you launched from. That directory is the agent cwd. `LAGOON_LOCAL_REPO` overrides it.
+`lagoon` resolves the checkout from `LAGOON_LOCAL_REPO`, the current directory, or the binary path, and fetches the published `lagoon-db.json` from that checkout's GitHub repo (via `lagoon.config.json` `dataUrl`/`github` or git `origin`/`upstream`). That checkout directory is the agent cwd. Pass `--input <path>` to load a local file explicitly.
 
 ### B. Global Lagoon prefs (`~/.config/lagoon/config.toml`)
 
@@ -335,7 +335,7 @@ flowchart TD
 ## 10. One-screen cheatsheet
 
 ```text
-LOAD        lagoon-db.json in this directory + details
+LOAD        published lagoon-db.json from this checkout's repo + details
 BROWSE      Overview / Priorities → batch[b]
 PROMPT      template[t] drafts[d/h] provenance[m/y/w] copy[c] agent[g]
 WORK        agent in local_repo → verify

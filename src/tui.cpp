@@ -465,6 +465,7 @@ struct App {
     std::optional<DataSource> source;
     std::optional<DetailCache> cache;
     std::optional<ClaimsSession> session = ClaimsSession::load();
+    std::optional<std::filesystem::path> initial_checkout;
     std::optional<std::string> local_repo;
     std::unordered_map<std::string, std::string> locked;
     BatchSlots batches;
@@ -480,7 +481,8 @@ struct App {
     [[nodiscard]] std::string frame(int rows, int cols);
     [[nodiscard]] std::string batch_summary() const;
     [[nodiscard]] std::optional<std::pair<std::size_t, std::size_t>> batch_at(const std::string& id) const;
-    [[nodiscard]] bool load_explicit(const std::string* input, const std::string* repo, const std::string* branch);
+    [[nodiscard]] bool load_explicit(const std::string* input, const std::string* repo, const std::string* branch,
+                                     const std::string* preferred_atlas_url);
     void bind_checkout();
     void refresh_claims();
     void rebuild();
@@ -682,19 +684,29 @@ void App::bind_checkout() {
             return;
         }
     }
+    if (initial_checkout) {
+        local_repo = path_to_utf8(*initial_checkout);
+        return;
+    }
     if (source && source->kind == DataSourceKind::Path) {
         local_repo = path_to_utf8(checkout_for_atlas(path_from_utf8(source->text)));
+        return;
+    }
+    if (const auto found = find_project_checkout()) {
+        local_repo = path_to_utf8(*found);
         return;
     }
     std::error_code error;
     local_repo = path_to_utf8(std::filesystem::current_path(error));
 }
 
-bool App::load_explicit(const std::string* input, const std::string* repo, const std::string* branch) {
+bool App::load_explicit(const std::string* input, const std::string* repo, const std::string* branch,
+                        const std::string* preferred_atlas_url) {
     LoadRequest request;
     request.input = input;
     request.repo = repo;
     request.branch = branch;
+    request.preferred_atlas_url = preferred_atlas_url;
     auto loaded = load_lagoon_db(client, request);
     if (!loaded) {
         status = loaded.message();
@@ -1090,8 +1102,7 @@ void App::on_key(const Key& key) {
     if (lower == 'u') {
         if (source) {
             LoadRequest request;
-            request.input = source->kind == DataSourceKind::Path ? &source->text : nullptr;
-            request.repo = source->kind == DataSourceKind::Url ? &source->text : nullptr;
+            request.input = &source->text;
             request.fresh = true;
             auto loaded = load_lagoon_db(client, request);
             if (loaded) {
@@ -1311,7 +1322,8 @@ std::vector<std::string> provenance_lines(const ChaosFunction& function) {
 
 }  // namespace
 
-int run_tui(const std::string* input, const std::string* repo, const std::string* branch) {
+int run_tui(const std::string* input, const std::string* repo, const std::string* branch,
+            const std::string* preferred_atlas_url, const std::filesystem::path* checkout) {
     auto client = build_client();
     if (!client) {
         fmt::print(stderr, "{}\n", client.message());
@@ -1319,10 +1331,13 @@ int run_tui(const std::string* input, const std::string* repo, const std::string
     }
     App app;
     app.client = std::move(client.value());
+    if (checkout != nullptr) {
+        app.initial_checkout = *checkout;
+    }
     if (app.session) {
         app.claims_status = app.session->handle;
     }
-    if (!app.load_explicit(input, repo, branch)) {
+    if (!app.load_explicit(input, repo, branch, preferred_atlas_url)) {
         fmt::print(stderr, "{}\n", app.status);
         return 1;
     }

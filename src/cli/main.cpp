@@ -95,6 +95,8 @@ struct AtlasArgs {
     std::string input;
     std::string repo;
     std::string branch;
+    std::string preferred_atlas_url;
+    std::optional<std::filesystem::path> checkout;
 };
 
 std::optional<std::filesystem::path> local_checkout(const AtlasArgs& args) {
@@ -105,36 +107,57 @@ std::optional<std::filesystem::path> local_checkout(const AtlasArgs& args) {
             return path;
         }
     }
+    if (args.checkout) {
+        return *args.checkout;
+    }
     if (!args.input.empty()) {
         const auto source = chaos::DataSource::from_input(args.input);
         if (source.kind == chaos::DataSourceKind::Path) {
             return chaos::checkout_for_atlas(chaos::path_from_utf8(source.text));
         }
     }
-    if (const auto found = chaos::find_project_atlas()) {
-        return chaos::checkout_for_atlas(*found);
+    if (const auto found = chaos::find_project_checkout()) {
+        return *found;
     }
     return std::filesystem::current_path();
 }
 
 AtlasArgs resolve_atlas(const std::string& input, const std::string& repo, const std::string& branch) {
     if (!input.empty() || !repo.empty()) {
-        return AtlasArgs{input, repo, branch};
+        return AtlasArgs{input, repo, branch, "", std::nullopt};
     }
-    const auto found = chaos::find_project_atlas();
+    const auto found = chaos::find_project_repo_atlas();
     if (!found) {
         return {};
     }
-    return AtlasArgs{chaos::path_to_utf8(*found), "", branch};
+    AtlasArgs args;
+    args.branch = branch;
+    args.checkout = found->checkout;
+    if (branch.empty() && found->data_url && !found->data_url->empty()) {
+        if (found->repo_url && !found->repo_url->empty()) {
+            args.preferred_atlas_url = *found->data_url;
+            args.repo = *found->repo_url;
+        } else {
+            args.input = *found->data_url;
+        }
+    } else if (found->repo_url && !found->repo_url->empty()) {
+        args.repo = *found->repo_url;
+    } else if (found->data_url && !found->data_url->empty()) {
+        args.input = *found->data_url;
+    }
+    return args;
 }
 
-bool atlas_missing(const AtlasArgs& args) { return args.input.empty() && args.repo.empty(); }
+bool atlas_missing(const AtlasArgs& args) {
+    return args.input.empty() && args.repo.empty() && args.preferred_atlas_url.empty();
+}
 
 chaos::Result<std::pair<chaos::ChaosDb, chaos::DataSource>> load_db(const chaos::HttpClient& client, const AtlasArgs& args) {
     chaos::LoadRequest request;
     request.input = ptr_if(args.input);
     request.repo = ptr_if(args.repo);
     request.branch = ptr_if(args.branch);
+    request.preferred_atlas_url = ptr_if(args.preferred_atlas_url);
     return chaos::load_lagoon_db(client, request);
 }
 
@@ -355,7 +378,8 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (opening_tui) {
-            return chaos::run_tui(atlas.input.empty() ? nullptr : &atlas.input, atlas.repo.empty() ? nullptr : &atlas.repo, ptr_if(branch));
+            return chaos::run_tui(ptr_if(atlas.input), ptr_if(atlas.repo), ptr_if(branch), ptr_if(atlas.preferred_atlas_url),
+                                  atlas.checkout ? &*atlas.checkout : nullptr);
         }
         if (stats->parsed()) {
             auto loaded = load_db(client, atlas);
@@ -565,11 +589,14 @@ int main(int argc, char** argv) {
                     api = resolved.value();
                 }
                 std::optional<std::string> github;
-                if (!input.empty() || !repo.empty()) {
+                if (!atlas_missing(args)) {
                     if (auto loaded = load_db(client, args)) {
                         if (loaded.value().first.project && !loaded.value().first.project->github.empty()) {
                             github = loaded.value().first.project->github;
                         }
+                    }
+                    if (!github && !args.repo.empty()) {
+                        github = args.repo;
                     }
                 }
                 auto listed = chaos::load_claims(client, api.empty() ? nullptr : &api, github ? &*github : nullptr);

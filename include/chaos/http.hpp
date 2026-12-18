@@ -20,6 +20,8 @@ public:
     HttpClient() = default;
 
     [[nodiscard]] Result<HttpResponse> get(std::string_view url) const;
+    [[nodiscard]] Result<HttpResponse> get(std::string_view url,
+                                           const std::vector<std::pair<std::string, std::string>>& headers) const;
     [[nodiscard]] Result<HttpResponse> post_json(std::string_view url, std::string_view json_body,
                                                  const std::vector<std::pair<std::string, std::string>>& headers) const;
 };

@@ -596,7 +596,7 @@ std::string with_repo_preamble(std::string_view prompt, const std::filesystem::p
 std::string with_repo_preamble_ex(std::string_view prompt, const std::filesystem::path* repo, const std::filesystem::path* primary) {
     if (repo == nullptr) {
         return "WARNING: No local decomp path.\n"
-               "Run lagoon from the checkout that holds lagoon-db.json, or set LAGOON_LOCAL_REPO.\n"
+               "Run lagoon from your decomp checkout, or set LAGOON_LOCAL_REPO.\n"
                "\n"
                "======================================================================\n"
                "\n" +

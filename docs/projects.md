@@ -1,12 +1,22 @@
 # Where the atlas lives
 
-`tools/bin/lagoon` belongs to the checkout that contains it. From that `tools/bin` directory, or from anywhere, it walks upward and looks for, in order:
+By default, `lagoon` looks up the published `lagoon-db.json` (and `details/*.json`) on the repository rather than reading a local `lagoon-db.json` from disk.
 
-1. `data/lagoon-db.json`
-2. `lagoon-db.json`
-3. `docs/lagoon-db.json`
+It locates the local checkout from, in order:
 
-That directory is the checkout agents launch in. If the file is under `data/` or `docs/`, the checkout is the parent of that folder.
+1. `LAGOON_LOCAL_REPO` (when set to an existing directory)
+2. Walking upward from the current working directory for `tools/lagoon.config.json`, `lagoon.config.json`, or `.git`
+3. Walking upward from the `lagoon` executable (for checkouts that keep `tools/bin/lagoon`)
+
+From that checkout it resolves the remote atlas target in order:
+
+1. `dataUrl` in `tools/lagoon.config.json` or `lagoon.config.json` (unless `--branch` is set)
+2. `github` in `tools/lagoon.config.json` or `lagoon.config.json`
+3. Git remote `origin` (then `upstream`), supporting both HTTPS and SSH (`git@github.com:owner/repo.git`)
+
+For a GitHub repository, `lagoon` probes the standard published locations (`--branch` if given, `lagoon-data`, `main`, `master`, and GitHub Pages). For private GitHub repositories, `raw.githubusercontent.com` requests automatically authenticate with `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token` when an unauthenticated request fails.
+
+The resolved checkout directory is still the directory agents launch in.
 
 ```bash
 cd /path/to/your-decomp
@@ -14,14 +24,15 @@ lagoon
 lagoon stats
 ```
 
-`--input` and `--repo` still override the file in the current directory:
+If fetching the remote atlas fails, `lagoon` exits with an error instead of falling back to a potentially stale local file. Pass `--input` or `--repo` to override:
 
 ```bash
 lagoon --input path/to/lagoon-db.json
+lagoon --input https://example.com/lagoon-db.json
 lagoon --repo https://github.com/you/your-decomp
 ```
 
-`LAGOON_LOCAL_REPO` overrides the checkout when the atlas path is not the tree you want agents to edit. `grok_default_repo` in `~/.config/lagoon/config.toml` is the fallback when neither is set.
+`LAGOON_LOCAL_REPO` overrides the checkout when the current directory is not the tree you want agents to edit. `grok_default_repo` in `~/.config/lagoon/config.toml` is the fallback when neither is set.
 
 ## Isolated agent worktrees
 
