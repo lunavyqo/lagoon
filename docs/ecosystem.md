@@ -76,7 +76,7 @@ flowchart TB
   PRIO["prioritize.cpp<br/>nearly · scaffolded · biggest · smallest"]
   PROMPT["prompt.cpp + prompt_text.cpp<br/>builtin MATCH_RESULT body"]
   TPL["templates.cpp<br/>config.toml · user TOML · model picker list"]
-  CLAIMS["claims.cpp<br/>list / try-lock · CLAIMS.md merge"]
+  CLAIMS["claims.cpp<br/>list / try-lock / renew / release"]
   LAUNCH["launch.cpp<br/>spawn agent terminal"]
   CLIP["clipboard.cpp"]
 
@@ -169,7 +169,6 @@ decomp-repo/
   tools/                    # Python (and other) instruments — see §4
   arm9/ · arm7/ · …         # extracted bins (local; often gitignored)
   ghidra_out/               # optional decompiler C dumps (local)
-  CLAIMS.md                 # optional lock mirror
   lagoon-db.json             # optional committed atlas (or CI artifact)
   details/                  # optional committed detail chunks
 ```
@@ -312,7 +311,6 @@ needs none of this tier.
 | Role | Typical |
 |------|---------|
 | Claims client | `claims.py` or lagoon `claims` CLI / TUI |
-| CLAIMS.md | human-readable lock mirror in-repo |
 
 ### 4f. Ghidra (optional)
 
@@ -490,14 +488,12 @@ Models (`m` picker): fixed slug list in CLI config (not per-game).
 ```mermaid
 flowchart LR
   API["Claims HTTP API"]
-  MD["CLAIMS.md"]
   LAGOON_C["lagoon claims / TUI"]
   TOOL_C["decomp claims tool"]
   FOOT["prompt lock footer"]
 
   API --> LAGOON_C
   API --> TOOL_C
-  MD --> LAGOON_C
   LAGOON_C --> FOOT
 ```
 

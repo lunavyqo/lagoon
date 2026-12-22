@@ -12,7 +12,7 @@ coordinator by publishing:
 }
 ```
 
-- Omit both → no live API (CLI still supports `CLAIMS.md` in the decomp repo).
+- Omit both → no live claims API.
 - `claimsApi` is the **list** endpoint base used for reads and write suffixes.
 - `claimsAuthUrl` is optional browser OAuth; the CLI prefers API keys / env tokens.
 
@@ -29,9 +29,6 @@ GET {claimsApi}
 
 `start` / `end` may be numbers or `"0x…"` strings. Ranges are typically half-open
 `[start, end)`.
-
-Also supported: merge active rows from the decomp repo’s `CLAIMS.md` on
-`main`/`master` (markdown table). That path needs no service at all.
 
 ## Write path (key required)
 
@@ -89,7 +86,7 @@ Notes use `via lagoon: <name>`. Claim ids are stored for renew/release.
 ## CLI commands
 
 ```bash
-# List locks (API + CLAIMS.md), using claimsApi from the atlas project block
+# List active locks, using claimsApi from the atlas project block
 lagoon claims list --repo https://github.com/you/your-decomp
 
 # Agent write flow (requires key env vars)
