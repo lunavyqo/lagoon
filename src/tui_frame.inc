@@ -477,9 +477,8 @@ std::string App::frame(int rows, int cols) {
             }
         }
         const std::string add_bit = !quick || trim_copy(*quick).empty() ? "add:off" : "add:on";
-        const std::string title = " Prompt  ·  " + templates.default_id() + "  ·  batch " + batch_summary() + "  ·  " + templates.provenance_reasoning() + " " +
-                                  templates.provenance_harness() + "  ·  drafts:" + std::string(near_miss ? "on" : "off") + "  decompiler:" +
-                                  std::string(ghidra ? "on" : "off") + "  ·  " + add_bit;
+        const std::string title = " Prompt  ·  " + templates.default_id() + "  ·  batch " + batch_summary() + "  ·  drafts:" +
+                                  std::string(near_miss ? "on" : "off") + "  decompiler:" + std::string(decompiler ? "on" : "off") + "  ·  " + add_bit;
         const Tone frame = active_empty ? border_tone : Tone{Palette::batch, Palette::bg, false};
         const Rect inner = canvas.box(body, title, frame, paper);
         if (!inner.empty()) {

@@ -14,15 +14,6 @@
 namespace chaos {
 namespace {
 
-bool contains_level(const std::string_view* begin, const std::string_view* end, std::string_view value) {
-    for (auto it = begin; it != end; ++it) {
-        if (*it == value) {
-            return true;
-        }
-    }
-    return false;
-}
-
 std::string toml_basic(std::string_view text) {
     std::string out = "\"";
     for (char raw : text) {
@@ -75,15 +66,6 @@ std::optional<std::string> read_string(const toml::table& table, const char* key
     return std::nullopt;
 }
 
-void normalize_provenance_config(UserConfig& config) {
-    if (!contains_level(std::begin(provenance_reasoning_levels), std::end(provenance_reasoning_levels), config.provenance_reasoning)) {
-        config.provenance_reasoning = "high";
-    }
-    if (!contains_level(std::begin(provenance_harness_presets), std::end(provenance_harness_presets), config.provenance_harness)) {
-        config.provenance_harness = "grok-build";
-    }
-}
-
 int cycle_index(int current, int delta, int count) {
     if (count <= 0) {
         return 0;
@@ -108,7 +90,7 @@ std::string expand_global(std::string text, const ProjectConfig& project, std::s
     if (project.setup) {
         setup = replace_all(*project.setup, "{github}", project.github);
     }
-    const auto claims = join_strings(claims_and_cleanup_block(project, count, options.claims_session ? &*options.claims_session : nullptr), "\n");
+    const auto claims = join_strings(claims_block(project, count, options.claims_session ? &*options.claims_session : nullptr), "\n");
     std::vector<std::pair<std::string, std::string>> map = {
         {"{project_name}", project_name},
         {"{github_target}", github_target},
@@ -151,20 +133,20 @@ std::string expand_function(std::string text, const ProjectConfig& project, cons
                           "): src/" + *function.sibling + ".c[pp] - use it as your scaffold.";
     }
     const std::string section_floor =
-        function.floor ? "WARNING: previously parked as \"" + *function.floor + "\" - check the sec 6e-6g levers before grinding." : std::string();
+        function.floor ? "NOTE: previously parked as \"" + *function.floor + "\"." : std::string();
     std::string draft;
     std::string draft_div;
     std::string section_draft;
     if (const auto near = resolve_near_miss_draft(function, detail, options)) {
         draft = trim_end_copy(near->text);
         draft_div = near->draft_div ? format_u64(*near->draft_div) : "undefined";
-        section_draft = "A NEAR-MISS DRAFT EXISTS (" + draft_div +
-                        " instruction(s) from matching) - START FROM THIS, do not re-decompile:\n```c\n" + draft + "\n```";
+        section_draft = "NEAR-MISS DRAFT (" + draft_div +
+                        " instruction(s) from matching) — start from this and verify to MATCH:\n```c\n" + draft + "\n```";
     }
-    if (const auto ghidra = resolve_ghidra_draft(function, detail, options)) {
-        const std::string body = trim_end_copy(*ghidra);
+    if (const auto decomp = resolve_decompiler_draft(function, detail, options)) {
+        const std::string body = trim_end_copy(*decomp);
         const std::string block =
-            "GHIDRA DECOMPILER DRAFT (approximate C — NOT byte-matching). Use for structure / types / callees, then REWRITE so mwccarm + verify MATCH:\n```c\n" +
+            "DECOMPILER DRAFT (approximate C — NOT byte-matching). Use for structure/types/callees, then rewrite until verify reports MATCH:\n```c\n" +
             body + "\n```";
         if (section_draft.empty()) {
             section_draft = block;
@@ -284,9 +266,7 @@ FUNCTION: {name}   module: {module}   addr: 0x{addrHex}   size: {size}
 footer = """
 {section_claims}
 Rules: {rules}
-When it matches, open a **draft** PR{github_target} (`gh pr create --draft`).
-`match:` track = verified matches only. `wip:` track = near-miss + try logs.
-Reuse only an existing **draft** on that track; never add to a ready PR.
+Matched means byte-identical - iterate until the verify command reports a MATCH.
 """
 )TOML";
     (void)write_text_file(path, example);
@@ -334,17 +314,7 @@ void write_optional(std::ostringstream& out, const char* key, const std::optiona
 
 }  // namespace
 
-std::string_view canonical_template_id(std::string_view id) {
-    if (id == "lagoon-experimental" || id == "chaos-experimental" || id == "chaos-viewer") {
-        return builtin_template_id;
-    }
-    return id;
-}
-
-bool is_builtin_template_id(std::string_view id) {
-    const auto key = canonical_template_id(id);
-    return key == builtin_template_id;
-}
+bool is_builtin_template_id(std::string_view id) { return id == builtin_template_id; }
 
 UserConfig load_user_config(const std::filesystem::path& path) {
     UserConfig config;
@@ -376,12 +346,6 @@ UserConfig load_user_config(const std::filesystem::path& path) {
             config.agent_isolate_worktrees = *value;
         }
         config.grok_terminal = read_string(table, "grok_terminal");
-        if (auto value = table["provenance_reasoning"].value<std::string>(); value && !value->empty()) {
-            config.provenance_reasoning = *value;
-        }
-        if (auto value = table["provenance_harness"].value<std::string>(); value && !value->empty()) {
-            config.provenance_harness = *value;
-        }
     } catch (const std::exception&) {
         return UserConfig{};
     }
@@ -408,8 +372,6 @@ Result<void> save_user_config(const std::filesystem::path& path, const UserConfi
     write_optional(out, "grok_default_repo", config.grok_default_repo);
     out << "agent_isolate_worktrees = " << (config.agent_isolate_worktrees ? "true" : "false") << '\n';
     write_optional(out, "grok_terminal", config.grok_terminal);
-    out << "provenance_reasoning = " << toml_basic(config.provenance_reasoning) << '\n';
-    out << "provenance_harness = " << toml_basic(config.provenance_harness) << '\n';
     return write_text_file(path, out.str());
 }
 
@@ -493,7 +455,7 @@ Result<std::string> sanitize_template_id(std::string_view raw) {
     return text;
 }
 
-std::string chaos_viewer_scaffold_toml(std::string_view display_name) {
+std::string lagoon_scaffold_toml(std::string_view display_name) {
     std::string name(display_name);
     for (char& ch : name) {
         if (ch == '"') {
@@ -536,10 +498,6 @@ std::string chaos_viewer_scaffold_toml(std::string_view display_name) {
            "{section_claims}\n"
            "\n"
            "Matched means byte-identical - iterate until the verify command reports a MATCH.\n"
-           "When it matches, fork the repo and open a **draft** pull request{github_target} against its default branch\n"
-           "(`gh pr create --draft`). Two tracks: `match:` PRs for byte-identical src/ only;\n"
-           "`wip:` PRs for near-miss C and try/attempt logs. Reuse only an existing **draft**\n"
-           "on that track; never add to a ready/non-draft PR; never mix tracks.\n"
            "\n"
            "{near_miss_note}\n"
            "\"\"\"\n";
@@ -570,10 +528,8 @@ TemplateStore TemplateStore::load() {
     std::error_code error;
     std::filesystem::create_directories(store.templates_dir, error);
     store.config = load_user_config(store.config_path);
-    normalize_provenance_config(store.config);
     seed_example_template(store.templates_dir);
-    store.entries.push_back(TemplateEntry{builtin_template_id, builtin_template_name,
-                                          "Stock: match task + MATCH_RESULT attempt tree + matchProvenance", true, std::nullopt, std::nullopt});
+    store.entries.push_back(TemplateEntry{builtin_template_id, builtin_template_name, "Built-in matching prompt", true, std::nullopt, std::nullopt});
     std::vector<std::filesystem::path> files;
     if (std::filesystem::exists(store.templates_dir, error)) {
         for (const auto& entry : std::filesystem::directory_iterator(store.templates_dir, error)) {
@@ -596,15 +552,14 @@ TemplateStore TemplateStore::load() {
 
 std::string TemplateStore::default_id() const {
     if (get(config.default_template) != nullptr) {
-        return std::string(canonical_template_id(config.default_template));
+        return config.default_template;
     }
     return builtin_template_id;
 }
 
 const TemplateEntry* TemplateStore::get(std::string_view id) const {
-    const auto key = canonical_template_id(id);
     for (const auto& entry : entries) {
-        if (entry.id == key) {
+        if (entry.id == id) {
             return &entry;
         }
     }
@@ -633,61 +588,13 @@ Result<void> TemplateStore::set_default(std::string_view id) {
     if (get(id) == nullptr) {
         return Result<void>::failure("unknown template id '" + std::string(id) + "'");
     }
-    config.default_template = std::string(canonical_template_id(id));
+    config.default_template = std::string(id);
     return save_user_config(config_path, config);
 }
 
 Result<void> TemplateStore::set_default_agent(std::string_view agent_id) {
     config.default_agent = std::string(agent_id);
     return save_user_config(config_path, config);
-}
-
-std::string TemplateStore::provenance_reasoning() const {
-    if (contains_level(std::begin(provenance_reasoning_levels), std::end(provenance_reasoning_levels), config.provenance_reasoning)) {
-        return config.provenance_reasoning;
-    }
-    return "high";
-}
-
-std::string TemplateStore::provenance_harness() const {
-    if (contains_level(std::begin(provenance_harness_presets), std::end(provenance_harness_presets), config.provenance_harness)) {
-        return config.provenance_harness;
-    }
-    return "grok-build";
-}
-
-Result<std::string> TemplateStore::cycle_provenance_reasoning(int delta) {
-    int current = 0;
-    const int count = static_cast<int>(std::size(provenance_reasoning_levels));
-    for (int index = 0; index < count; ++index) {
-        if (provenance_reasoning_levels[static_cast<std::size_t>(index)] == config.provenance_reasoning) {
-            current = index;
-            break;
-        }
-    }
-    config.provenance_reasoning = std::string(provenance_reasoning_levels[static_cast<std::size_t>(cycle_index(current, delta, count))]);
-    auto saved = save_user_config(config_path, config);
-    if (!saved) {
-        return Result<std::string>::failure(saved.message());
-    }
-    return provenance_reasoning();
-}
-
-Result<std::string> TemplateStore::cycle_provenance_harness(int delta) {
-    int current = 0;
-    const int count = static_cast<int>(std::size(provenance_harness_presets));
-    for (int index = 0; index < count; ++index) {
-        if (provenance_harness_presets[static_cast<std::size_t>(index)] == config.provenance_harness) {
-            current = index;
-            break;
-        }
-    }
-    config.provenance_harness = std::string(provenance_harness_presets[static_cast<std::size_t>(cycle_index(current, delta, count))]);
-    auto saved = save_user_config(config_path, config);
-    if (!saved) {
-        return Result<std::string>::failure(saved.message());
-    }
-    return provenance_harness();
 }
 
 void TemplateStore::reload() {
@@ -738,7 +645,7 @@ Result<std::filesystem::path> TemplateStore::create_from_builtin(std::string_vie
     if (display_name != nullptr && !trim_copy(*display_name).empty()) {
         name = trim_copy(*display_name);
     }
-    auto wrote = write_text_file(path, chaos_viewer_scaffold_toml(name));
+    auto wrote = write_text_file(path, lagoon_scaffold_toml(name));
     if (!wrote) {
         return Result<std::filesystem::path>::failure(wrote.message());
     }

@@ -420,18 +420,20 @@ Key Terminal::read_key() {
 #endif
 }
 
-std::optional<std::filesystem::path> existing_dir(const char* env_key, const char* fallback) {
-    if (const auto value = product_env(env_key)) {
+std::optional<std::filesystem::path> existing_decompiler_dir() {
+    if (const auto value = product_env("DECOMPILER_DIR")) {
         const auto path = path_from_utf8(trim_copy(*value));
         std::error_code error;
         if (std::filesystem::is_directory(path, error)) {
             return path;
         }
     }
-    const auto local = path_from_utf8(fallback);
-    std::error_code error;
-    if (std::filesystem::is_directory(local, error)) {
-        return local;
+    for (const char* fallback : {"hexrays_out", "ghidra_out"}) {
+        const auto local = path_from_utf8(fallback);
+        std::error_code error;
+        if (std::filesystem::is_directory(local, error)) {
+            return local;
+        }
     }
     return std::nullopt;
 }
@@ -459,7 +461,7 @@ struct App {
     ModuleSort module_sort = ModuleSort::Name;
     PriorityMode priority = PriorityMode::Nearly;
     bool near_miss = true;
-    bool ghidra = true;
+    bool decompiler = true;
     std::optional<std::string> quick;
     std::optional<ChaosDb> db;
     std::optional<DataSource> source;
@@ -515,9 +517,8 @@ PromptOptions App::options() const {
     PromptOptions opts;
     opts.claims_session = session;
     opts.include_near_miss_draft = near_miss;
-    opts.include_ghidra_draft = ghidra;
-    opts.ghidra_dir = existing_dir("GHIDRA_DIR", "ghidra_out");
-    opts.hexrays_dir = existing_dir("HEXRAYS_DIR", "hexrays_out");
+    opts.include_decompiler_draft = decompiler;
+    opts.decompiler_dir = existing_decompiler_dir();
     if (local_repo) {
         opts.local_repo = path_from_utf8(*local_repo);
     } else if (const auto repo = product_env("LOCAL_REPO")) {
@@ -527,8 +528,6 @@ PromptOptions App::options() const {
             opts.local_repo = path;
         }
     }
-    opts.provenance_reasoning = templates.provenance_reasoning();
-    opts.provenance_harness = templates.provenance_harness();
     opts.quick_addition = quick;
     return opts;
 }
@@ -1200,21 +1199,9 @@ void App::on_key(const Key& key) {
         return;
     }
     if (lower == 'h' && !key.shift && screen == Screen::Prompt) {
-        ghidra = !ghidra;
+        decompiler = !decompiler;
         rebuild_prompt();
-        status = ghidra ? "Decompiler drafts on" : "Decompiler drafts off";
-        return;
-    }
-    if (lower == 'y' && screen == Screen::Prompt) {
-        auto next = templates.cycle_provenance_reasoning(1);
-        status = next ? "Reasoning " + next.value() : next.message();
-        rebuild_prompt();
-        return;
-    }
-    if (lower == 'w' && !key.shift && screen == Screen::Prompt) {
-        auto next = templates.cycle_provenance_harness(1);
-        status = next ? "Harness " + next.value() : next.message();
-        rebuild_prompt();
+        status = decompiler ? "Decompiler drafts on" : "Decompiler drafts off";
         return;
     }
     if (screen == Screen::Overview && key.code == Key::Code::Left) {

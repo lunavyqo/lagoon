@@ -5,9 +5,9 @@ pick them in the TUI and set a default.
 
 | Built-in id | When to use |
 |-------------|-------------|
-| **`lagoon`** | **Default stock** — match task + **`author`** + **`matchProvenance`** + MATCH_RESULT attempt tree |
+| **`lagoon`** | **Default built-in** — clean, project-agnostic matching prompt |
 
-Older ids `lagoon-experimental`, `chaos-experimental`, and `chaos-viewer` select `lagoon`. Custom user templates are never auto-switched.
+Custom user templates are never auto-switched.
 
 ## Where files live
 
@@ -30,42 +30,18 @@ lagoon templates default          # print default
 
 ## TUI
 
-On the **Prompt** page (`4`):
+On the **Prompt** page (`3`):
 
 | Key | Action |
 |-----|--------|
-| `t` | Next template |
-| `n` | **New** template: type an id, Enter → creates a Lagoon copy and opens the editor |
+| `t` / `Shift+t` | Next / previous template (saves as default) |
+| `n` | **New** template: creates an editable copy of the built-in layout |
 | `e` | **Edit** current user template in `$EDITOR` / nano (not the built-in) |
-| `Shift+t` | Save current as default |
-| `m` | **Model picker** (fixed list, like agent picker) → prefills `matchProvenance.model` |
-| `y` | Cycle **reasoning** level: `high` → `medium` → `low` → `none` |
-| `w` | Cycle **harness** preset: `grok-build` · `cursor-agent` · `claude-code` · `codex` · `opencode` · `antigravity` · `manual` |
 | `c` | Copy rendered prompt |
 | `g` | Launch the **default** coding agent in a new terminal (lagoon stays open) |
 | `Shift+g` | **Agent picker**: Grok / Codex / Claude / Cursor / OpenCode / Antigravity · enter launch · **`d`** set default |
-| `d` | Toggle **stored near-miss drafts** (details `draft` and/or local `nearmiss/db.jsonl`) — off = ignore them |
-| `h` | Toggle **decompiler** (Hex-Rays dump, Ghidra dump, live IDA MCP) |
-
-### Provenance pickers (MATCH_RESULT)
-
-On the Prompt page, **reasoning / harness** are pickers so you do not retype
-them into every try. Selection is saved in `~/.config/lagoon/config.toml` and
-prefilled into the stock `MATCH_RESULT.matchProvenance` block; agents fill in
-their own model slug.
-
-| Setting | Source | Keys |
-|---------|--------|------|
-| **reasoning** | Fixed: `max` · `xhigh` · `high` · `medium` · `low` · `none` | `y` |
-| **harness** | Fixed presets (not free-form) | `w` |
-
-```toml
-# ~/.config/lagoon/config.toml (written automatically by the TUI)
-provenance_reasoning = "high"
-provenance_harness = "grok-build"
-```
-
-`lagoon prompt` also reads these values when rendering stock templates.
+| `d` | Toggle **near-miss drafts** (atlas detail `draft`) |
+| `h` | Toggle **decompiler drafts** (`--decompiler-dir`, `hexrays_out/`, `ghidra_out/`, or decompiler detail `draft`) |
 
 **Compiler / verify are not hard-coded in the CLI.** They come from the atlas
 `project` block, with `local_repo`’s `tools/lagoon.config.json` overlaying
@@ -75,20 +51,16 @@ the decomp changes its matching pin.
 **Fresh matching (no existing C):** turn **drafts off** (`d`) and optionally decompiler
 off (`h`), so the prompt is disasm + verify only.
 
-Decompiler scaffolds: Hex-Rays dumps in `hexrays_out/` (preferred) and/or Ghidra
-`ghidra_out/` (see [`hexrays-mcp.md`](hexrays-mcp.md)). Live IDA MCP is better
-when the launched agent has `decompile`. Toggle both with **`h`**. CLI:
+CLI:
 
 ```bash
-lagoon prompt --id '…'                 # drafts + Ghidra on by default
-lagoon prompt --id '…' --no-drafts     # ignore stored near-miss C
-# Local tip C (sm64ds-shaped): set LAGOON_LOCAL_REPO=/path/to/decomp or cwd with nearmiss/db.jsonl
-lagoon prompt --id '…' --no-ghidra     # ignore Hex-Rays + Ghidra + IDA MCP decompile
-lagoon prompt --id '…' --ghidra-dir PATH
-lagoon prompt --id '…' --hexrays-dir PATH
+lagoon prompt --id '…'                   # drafts + decompiler scaffolds on by default
+lagoon prompt --id '…' --no-drafts       # ignore stored near-miss drafts
+lagoon prompt --id '…' --no-decompiler   # ignore decompiler scaffolds
+lagoon prompt --id '…' --decompiler-dir PATH
 # One-off notes at the end (no new template; this process only — not saved):
-lagoon prompt --id '…' --append "Prefer 2004/b56; do not open a second PR."
-lagoon prompt --id '…' -A "…"          # short form; alias --quick-addition
+lagoon prompt --id '…' --append "Prefer -O2; keep signature intact."
+lagoon prompt --id '…' -A "…"            # short form; alias --quick-addition
 ```
 
 ### Quick addition (no new template, nothing saved)
@@ -230,7 +202,7 @@ Rendered as `header`, then each `function`, then `footer`, joined with blank lin
 | `{github_target}` | ` to {github}` or empty |
 | `{compiler}` `{setup}` `{rules}` `{read_first}` `{cpp_note}` `{near_miss_note}` | From atlas `project` block |
 | `{claims_api}` | Claims API base if any |
-| `{section_claims}` | Live claims API block (when `claimsApi` is set) + permuter cleanup |
+| `{section_claims}` | Live claims API block (when `claimsApi` is set) |
 
 ### Placeholders — function body
 

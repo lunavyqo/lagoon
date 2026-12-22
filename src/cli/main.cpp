@@ -63,18 +63,20 @@ void enable_parent_options(CLI::App* command) {
     }
 }
 
-std::optional<std::filesystem::path> existing_dir(const char* env_key, const char* fallback) {
-    if (const auto value = chaos::product_env(env_key)) {
+std::optional<std::filesystem::path> existing_decompiler_dir() {
+    if (const auto value = chaos::product_env("DECOMPILER_DIR")) {
         const auto path = chaos::path_from_utf8(chaos::trim_copy(*value));
         std::error_code error;
         if (std::filesystem::is_directory(path, error)) {
             return path;
         }
     }
-    const auto local = chaos::path_from_utf8(fallback);
-    std::error_code error;
-    if (std::filesystem::is_directory(local, error)) {
-        return local;
+    for (const char* fallback : {"hexrays_out", "ghidra_out"}) {
+        const auto local = chaos::path_from_utf8(fallback);
+        std::error_code error;
+        if (std::filesystem::is_directory(local, error)) {
+            return local;
+        }
     }
     return std::nullopt;
 }
@@ -234,18 +236,16 @@ int main(int argc, char** argv) {
     std::string out_path;
     bool copy = false;
     bool no_drafts = false;
-    bool no_ghidra = false;
-    std::string ghidra_dir;
-    std::string hexrays_dir;
+    bool no_decompiler = false;
+    std::string decompiler_dir;
     std::string append;
     prompt->add_option("--id", prompt_id, "Function id")->required();
     prompt->add_option("--template", template_id, "Template id");
     prompt->add_option("--out", out_path, "Write prompt to a file");
     prompt->add_flag("--copy", copy, "Also copy to the clipboard");
     prompt->add_flag("--no-drafts", no_drafts, "Do not attach near-miss drafts");
-    prompt->add_flag("--no-ghidra", no_ghidra, "Do not attach decompiler drafts");
-    prompt->add_option("--ghidra-dir", ghidra_dir, "Directory of Ghidra dumps");
-    prompt->add_option("--hexrays-dir", hexrays_dir, "Directory of Hex-Rays dumps");
+    prompt->add_flag("--no-decompiler", no_decompiler, "Do not attach decompiler drafts");
+    prompt->add_option("--decompiler-dir", decompiler_dir, "Directory of decompiler C dumps");
     prompt->add_option("-A,--append,--quick-addition", append, "Append free text to the prompt");
 
     auto* templates = app.add_subcommand("templates", "List and manage prompt templates");
@@ -467,25 +467,17 @@ int main(int argc, char** argv) {
                 item.detail = std::move(*detail.value());
             }
             auto store = chaos::TemplateStore::load();
-            const std::string raw_id = template_id.empty() ? store.default_id() : template_id;
-            const std::string id(chaos::canonical_template_id(raw_id));
+            const std::string id = template_id.empty() ? store.default_id() : template_id;
             chaos::PromptOptions opts;
             opts.claims_session = chaos::ClaimsSession::from_env();
             opts.include_near_miss_draft = !no_drafts;
-            opts.include_ghidra_draft = !no_ghidra;
-            if (!ghidra_dir.empty()) {
-                opts.ghidra_dir = chaos::path_from_utf8(ghidra_dir);
+            opts.include_decompiler_draft = !no_decompiler;
+            if (!decompiler_dir.empty()) {
+                opts.decompiler_dir = chaos::path_from_utf8(decompiler_dir);
             } else {
-                opts.ghidra_dir = existing_dir("GHIDRA_DIR", "ghidra_out");
-            }
-            if (!hexrays_dir.empty()) {
-                opts.hexrays_dir = chaos::path_from_utf8(hexrays_dir);
-            } else {
-                opts.hexrays_dir = existing_dir("HEXRAYS_DIR", "hexrays_out");
+                opts.decompiler_dir = existing_decompiler_dir();
             }
             opts.local_repo = local_checkout(atlas);
-            opts.provenance_reasoning = store.provenance_reasoning();
-            opts.provenance_harness = store.provenance_harness();
             if (!chaos::trim_copy(append).empty()) {
                 opts.quick_addition = chaos::trim_copy(append);
             }
