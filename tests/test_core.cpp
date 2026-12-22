@@ -161,47 +161,43 @@ TEST_CASE("windows cmd editor is launched") {
 }
 #endif
 
-TEST_CASE("claims markdown and locks") {
-    const char* sm64 = R"(
-| Range | Who | Date | Status |
-|-------|-----|------|--------|
-| ov002 func_x (0x021019d0, size 0x100) | alice | 2026-07-02 | active |
-| ov002 func_y (0x02102000, size 0x80) | bob | 2026-07-02 | done |
-)";
-    const auto active = chaos::parse_claims_md(sm64);
-    REQUIRE(active.size() == 1);
-    CHECK(active[0].module == "ov002");
-    CHECK(active[0].start == 0x021019d0ULL);
-    CHECK(active[0].end == 0x021019d0ULL + 0x100ULL);
-    CHECK(active[0].handle == "alice");
+TEST_CASE("claim locks merge") {
+    chaos::Claim active;
+    active.module = "ov002";
+    active.start = 0x021019d0ULL;
+    active.end = 0x021019d0ULL + 0x100ULL;
+    active.handle = "alice";
 
-    const char* empty = R"(
-| Module | Range (inclusive) | Claimant | Date (UTC) | Status | Notes |
-|--------|-------------------|----------|------------|--------|-------|
-| —      | —                 | —        | —          | —      | empty |
-)";
-    CHECK(chaos::parse_claims_md(empty).empty());
+    chaos::Claim other_module;
+    other_module.module = "arm9";
+    other_module.start = 0x02000000ULL;
+    other_module.end = 0x02001000ULL;
+    other_module.handle = "bob";
 
-    const char* electro = R"(
-| Module | Range (inclusive) | Claimant | Date (UTC) | Status | Notes |
-|--------|-------------------|----------|------------|--------|-------|
-| arm9   | 0x02000000-0x02001000 | alice | 2026-07-12 | active | working |
-)";
-    const auto rows = chaos::parse_claims_md(electro);
-    REQUIRE(rows.size() == 1);
-    CHECK(rows[0].module == "arm9");
-    CHECK(rows[0].start == 0x02000000ULL);
-    CHECK(rows[0].end == 0x02001000ULL);
-    CHECK(rows[0].handle == "alice");
+    chaos::ChaosFunction unmatched;
+    unmatched.id = "ov002:0x21019d0";
+    unmatched.module = "ov002";
+    unmatched.name = "func_x";
+    unmatched.addr = 0x021019d0ULL;
+    unmatched.size = 0x10;
 
-    chaos::ChaosFunction function;
-    function.id = "ov002:0x21019d0";
-    function.module = "ov002";
-    function.name = "func_x";
-    function.addr = 0x021019d0ULL;
-    function.size = 0x10;
-    const auto locked = chaos::merge_locked_map({function}, active);
-    CHECK(locked.at(function.id) == "alice");
+    chaos::ChaosFunction matched = unmatched;
+    matched.id = "ov002:0x2101a00";
+    matched.addr = 0x02101a00ULL;
+    matched.matched = true;
+
+    chaos::ChaosFunction free_fn;
+    free_fn.id = "ov002:0x2102000";
+    free_fn.module = "ov002";
+    free_fn.name = "func_y";
+    free_fn.addr = 0x02102000ULL;
+    free_fn.size = 0x20;
+
+    const auto locked = chaos::merge_locked_map({unmatched, matched, free_fn}, {active, other_module});
+    REQUIRE(locked.size() == 1);
+    CHECK(locked.at(unmatched.id) == "alice");
+    CHECK(locked.find(matched.id) == locked.end());
+    CHECK(locked.find(free_fn.id) == locked.end());
 }
 
 TEST_CASE("lock ownership and module sort") {

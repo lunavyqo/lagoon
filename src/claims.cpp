@@ -1,12 +1,10 @@
 #include "chaos/claims.hpp"
 
-#include "chaos/discover.hpp"
 #include "chaos/util.hpp"
 
 #include <nlohmann/json.hpp>
 #include <toml++/toml.hpp>
 
-#include <cctype>
 #include <sstream>
 
 namespace chaos {
@@ -44,172 +42,6 @@ Claim claim_from_json(const nlohmann::json& object) {
         claim.note = object.at("note").get<std::string>();
     }
     return claim;
-}
-
-bool is_placeholder_cell(std::string_view text) {
-    const std::string trimmed = trim_copy(text);
-    if (trimmed.empty() || trimmed == "—" || trimmed == "–" || trimmed == "-") {
-        return true;
-    }
-    for (char ch : trimmed) {
-        if (ch != '-' && ch != ' ' && ch != '\t' && trimmed != "—" && trimmed != "–") {
-            if (static_cast<unsigned char>(ch) != 0xE2) {
-                bool dash = ch == '-' || ch == ' ' || ch == '\t';
-                if (!dash) {
-                    return false;
-                }
-            }
-        }
-    }
-    for (char raw : trimmed) {
-        const auto ch = static_cast<unsigned char>(raw);
-        if (ch != '-' && ch != ' ' && ch != '\t' && ch < 0x80) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool is_separator_cell(std::string_view text) {
-    const std::string trimmed = trim_copy(text);
-    if (trimmed.empty()) {
-        return false;
-    }
-    for (char ch : trimmed) {
-        if (ch != '-' && ch != ':') {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool is_header_range_cell(std::string_view text) {
-    const std::string trimmed = trim_copy(text);
-    const std::string lower = ascii_lower(trimmed);
-    return iequals(trimmed, "Range") || trimmed == "范围" || starts_with(lower, "range") || iequals(trimmed, "Module");
-}
-
-std::optional<std::string> extract_module(std::string_view text) {
-    const std::string lower = ascii_lower(text);
-    const auto ov = lower.find("ov");
-    if (ov != std::string::npos && ov + 5 <= text.size()) {
-        const std::string_view token = text.substr(ov, 5);
-        if (iequals(token.substr(0, 2), "ov") && std::isdigit(static_cast<unsigned char>(token[2])) &&
-            std::isdigit(static_cast<unsigned char>(token[3])) && std::isdigit(static_cast<unsigned char>(token[4]))) {
-            return std::string(token.substr(0, 2)) + std::string(token.substr(2));
-        }
-    }
-    if (lower.find("arm9") != std::string::npos) {
-        return "arm9";
-    }
-    if (lower.find("arm7") != std::string::npos) {
-        return "arm7";
-    }
-    return std::nullopt;
-}
-
-bool looks_like_module_cell(std::string_view text) {
-    const std::string trimmed = trim_copy(text);
-    if (trimmed.empty() || is_placeholder_cell(trimmed)) {
-        return false;
-    }
-    if (extract_module(trimmed)) {
-        return true;
-    }
-    const std::string lower = ascii_lower(trimmed);
-    return lower == "arm7" || lower == "arm9" || starts_with(lower, "ov") ||
-           (trimmed.find("0x") == std::string::npos && trimmed.find('(') == std::string::npos && trimmed.size() < 32);
-}
-
-std::optional<std::uint64_t> parse_hex(std::string_view text) {
-    return parse_hex_token(text);
-}
-
-struct Span {
-    std::optional<std::string> module_token;
-    std::uint64_t start = 0;
-    std::uint64_t size = 0;
-    std::size_t next = 0;
-};
-
-std::optional<Span> parse_span_from(std::string_view text, std::size_t from) {
-    if (from > text.size()) {
-        return std::nullopt;
-    }
-    const auto rest = text.substr(from);
-    auto open_rel = rest.find("(0x");
-    if (open_rel == std::string_view::npos) {
-        open_rel = rest.find("(0X");
-    }
-    if (open_rel == std::string_view::npos) {
-        return std::nullopt;
-    }
-    const std::size_t open_abs = from + open_rel;
-    const std::size_t after_paren = open_abs + 1;
-    if (after_paren >= text.size()) {
-        return std::nullopt;
-    }
-    const auto close_rel = text.substr(after_paren).find(')');
-    if (close_rel == std::string_view::npos) {
-        return std::nullopt;
-    }
-    const auto inside = text.substr(after_paren, close_rel);
-    const auto comma = inside.find(',');
-    if (comma == std::string_view::npos) {
-        return std::nullopt;
-    }
-    const auto addr = parse_hex(trim_copy(inside.substr(0, comma)));
-    const auto after_comma = trim_copy(inside.substr(comma + 1));
-    const auto size_l = ascii_lower(after_comma);
-    const auto size_idx = size_l.find("size");
-    if (!addr || size_idx == std::string::npos || size_idx + 4 > after_comma.size()) {
-        return std::nullopt;
-    }
-    const auto size = parse_hex(trim_copy(after_comma.substr(size_idx + 4)));
-    if (!size) {
-        return std::nullopt;
-    }
-    Span span;
-    span.start = *addr;
-    span.size = *size;
-    span.next = after_paren + close_rel + 1;
-    const std::string prefix = trim_copy(text.substr(from, open_abs - from));
-    if (!prefix.empty()) {
-        const auto space = prefix.rfind(' ');
-        span.module_token = space == std::string::npos ? prefix : prefix.substr(space + 1);
-    }
-    return span;
-}
-
-std::optional<std::pair<std::uint64_t, std::uint64_t>> parse_bare_range(std::string_view range) {
-    std::vector<std::uint64_t> hexs;
-    std::size_t index = 0;
-    while (index < range.size()) {
-        const auto rest = range.substr(index);
-        auto rel = rest.find("0x");
-        if (rel == std::string_view::npos) {
-            rel = rest.find("0X");
-        }
-        if (rel != std::string_view::npos) {
-            const std::size_t start = index + rel;
-            std::size_t end = start + 2;
-            while (end < range.size() && std::isxdigit(static_cast<unsigned char>(range[end]))) {
-                ++end;
-            }
-            if (end > start + 2) {
-                if (const auto value = parse_hex(range.substr(start, end - start))) {
-                    hexs.push_back(*value);
-                    index = end;
-                    continue;
-                }
-            }
-        }
-        ++index;
-    }
-    if (hexs.size() >= 2) {
-        return std::make_pair(hexs[0], hexs[1]);
-    }
-    return std::nullopt;
 }
 
 Result<WriteResponse> post_json(const HttpClient& client, std::string_view url, const ClaimsSession& session, const nlohmann::json& body) {
@@ -535,102 +367,6 @@ Result<ClaimsSession> ClaimsClient::exchange_github_token(std::string_view acces
     }
 }
 
-std::vector<Claim> parse_claims_md(std::string_view text) {
-    std::vector<Claim> out;
-    std::size_t start = 0;
-    const std::string body(text);
-    while (start <= body.size()) {
-        const auto end = body.find('\n', start);
-        std::string line = body.substr(start, end == std::string::npos ? std::string::npos : end - start);
-        const auto trimmed = trim_copy(line);
-        if (!trimmed.empty() && trimmed.front() == '|') {
-            std::vector<std::string> raw;
-            std::size_t cursor = 0;
-            while (cursor <= line.size()) {
-                const auto bar = line.find('|', cursor);
-                auto cell = line.substr(cursor, bar == std::string::npos ? std::string::npos : bar - cursor);
-                raw.push_back(trim_copy(cell));
-                if (bar == std::string::npos) {
-                    break;
-                }
-                cursor = bar + 1;
-            }
-            if (raw.size() >= 5) {
-                std::vector<std::string> cells(raw.begin() + 1, raw.end() - 1);
-                if (cells.size() >= 4) {
-                    std::string range;
-                    std::string who;
-                    std::string status;
-                    const bool electro = cells.size() >= 5 && looks_like_module_cell(cells[0]) &&
-                                         (cells[1].find("0x") != std::string::npos || cells[1].find("0X") != std::string::npos ||
-                                          is_placeholder_cell(cells[1]));
-                    if (electro) {
-                        range = cells[1];
-                        who = cells[2];
-                        status = cells[4];
-                    } else {
-                        range = cells[0];
-                        who = cells[1];
-                        status = cells[3];
-                    }
-                    const std::string status_l = ascii_lower(status);
-                    const bool done = status_l.find("done") != std::string::npos || status_l.find("merged") != std::string::npos ||
-                                      status_l.find("example") != std::string::npos || status_l.find("abandoned") != std::string::npos ||
-                                      status_l.find("released") != std::string::npos;
-                    const bool skip = is_placeholder_cell(range) || is_separator_cell(range) ||
-                                      (starts_with(range, "_") && ends_with(range, "_")) || done || is_header_range_cell(range) ||
-                                      (range.find("0x") == std::string::npos && range.find("0X") == std::string::npos);
-                    if (!skip) {
-                        std::optional<std::string> module_hint = extract_module(range);
-                        if (!module_hint && !cells.empty()) {
-                            module_hint = extract_module(cells[0]);
-                        }
-                        if (!module_hint && looks_like_module_cell(cells[0])) {
-                            module_hint = cells[0];
-                        }
-                        bool found = false;
-                        std::size_t search_from = 0;
-                        while (search_from < range.size()) {
-                            if (const auto span = parse_span_from(range, search_from)) {
-                                found = true;
-                                Claim claim;
-                                claim.id = std::nullopt;
-                                if (span->module_token) {
-                                    claim.module = extract_module(*span->module_token).value_or(module_hint.value_or("arm9"));
-                                } else {
-                                    claim.module = module_hint.value_or("arm9");
-                                }
-                                claim.start = span->start;
-                                claim.end = span->start + span->size;
-                                claim.handle = who;
-                                out.push_back(std::move(claim));
-                                search_from = std::max(span->next, search_from + 1);
-                            } else {
-                                ++search_from;
-                            }
-                        }
-                        if (!found) {
-                            if (const auto bare = parse_bare_range(range)) {
-                                Claim claim;
-                                claim.module = module_hint.value_or("arm9");
-                                claim.start = bare->first;
-                                claim.end = bare->second;
-                                claim.handle = who;
-                                out.push_back(std::move(claim));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if (end == std::string::npos) {
-            break;
-        }
-        start = end + 1;
-    }
-    return out;
-}
-
 std::unordered_map<std::string, std::string> merge_locked_map(const std::vector<ChaosFunction>& functions, const std::vector<Claim>& claims) {
     std::unordered_map<std::string, std::string> locked;
     if (claims.empty()) {
@@ -658,7 +394,7 @@ std::unordered_map<std::string, std::string> merge_locked_map(const std::vector<
     return locked;
 }
 
-Result<std::pair<std::vector<Claim>, bool>> load_claims(const HttpClient& client, const std::string* claims_api, const std::string* github) {
+Result<std::pair<std::vector<Claim>, bool>> load_claims(const HttpClient& client, const std::string* claims_api) {
     std::vector<Claim> collected;
     bool live = false;
     if (claims_api != nullptr && !claims_api->empty()) {
@@ -667,20 +403,6 @@ Result<std::pair<std::vector<Claim>, bool>> load_claims(const HttpClient& client
         if (listed.ok()) {
             collected.insert(collected.end(), listed.value().begin(), listed.value().end());
             live = true;
-        }
-    }
-    if (github != nullptr) {
-        if (const auto parsed = parse_github(*github)) {
-            for (const char* branch : {"main", "master"}) {
-                const std::string url = "https://raw.githubusercontent.com/" + parsed->first + "/" + parsed->second + "/" + branch + "/CLAIMS.md";
-                auto response = client.get(url);
-                if (response.ok() && response.value().ok()) {
-                    auto rows = parse_claims_md(response.value().body);
-                    collected.insert(collected.end(), rows.begin(), rows.end());
-                    live = true;
-                    break;
-                }
-            }
         }
     }
     return std::make_pair(std::move(collected), live);

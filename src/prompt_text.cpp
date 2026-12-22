@@ -305,13 +305,18 @@ std::string prompt_footer_with_provenance(const ProjectConfig& project, std::siz
     lines += "    is ready (not draft), open a **new draft** — do not add to the ready one.\n";
     lines += "12. Before / while working: pull the latest changes, review, and work from there.\n";
     lines += "    Assume all local files are stale until you have pulled and reviewed.\n";
-    lines += "13. Claims + cleanup (same as default footer — still required here):\n";
-    lines += "    - You must have claimed via CLAIMS.md and/or the live API before work.\n";
-    lines += "    - On byte-identical MATCH: do NOT unclaim/release that function — set\n";
-    lines += "      CLAIMS.md status to **done** (keep credit). Only release/unclaim work you\n";
-    lines += "      did **not** match.\n";
-    lines += "    - On exit without MATCH: release API locks / mark CLAIMS.md released.\n";
-    lines += "    - Tree-kill any permuter / grind processes you started. Do not leave workers.\n";
+    const bool has_claims_api = project.claims_api && !trim_copy(*project.claims_api).empty();
+    if (has_claims_api) {
+        lines += "13. Claims + cleanup (same as default footer — still required here):\n";
+        lines += "    - Claim via the live claims API before work.\n";
+        lines += "    - On byte-identical MATCH: do NOT unclaim/release that function (keep credit).\n";
+        lines += "      Only release/unclaim work you did **not** match.\n";
+        lines += "    - On exit without MATCH: release every API lock you took.\n";
+        lines += "    - Tree-kill any permuter / grind processes you started. Do not leave workers.\n";
+    } else {
+        lines += "13. Cleanup (same as default footer — still required here):\n";
+        lines += "    - Tree-kill any permuter / grind processes you started. Do not leave workers.\n";
+    }
     lines += "14. Results stay tool-silent. MATCH_RESULT.note, log_attempt notes, PR title/body,\n";
     lines += "    and claim notes must NOT mention IDA, Hex-Rays, idalib, MCP, idb_open,\n";
     lines += "    decompile, or \"decompiler\". usedGhidraDraft already records that source.\n";
@@ -320,8 +325,12 @@ std::string prompt_footer_with_provenance(const ProjectConfig& project, std::siz
     lines += "Refuse to claim \"matched\" without verify succeeding.\n";
     lines += "Never skip logging a failed/empty try — it is a leaf on the tree.\n";
     lines += "Never reuse attemptId. Never key history by function name alone — use functionId.\n";
-    lines += "Never skip CLAIMS.md / permuter shutdown because the try failed.\n";
-    lines += "Never unclaim a function you matched byte-identical.\n";
+    if (has_claims_api) {
+        lines += "Never skip releasing abandoned API locks or permuter shutdown because the try failed.\n";
+        lines += "Never unclaim a function you matched byte-identical.\n";
+    } else {
+        lines += "Never skip permuter shutdown because the try failed.\n";
+    }
     lines += "Never mention IDA / Hex-Rays / MCP / decompiler in notes or other results.\n";
     return lines;
 }
@@ -604,69 +613,63 @@ std::string prompt_section(const ProjectConfig& project, const ChaosFunction& fu
 }
 
 std::vector<std::string> claims_and_cleanup_block(const ProjectConfig& project, std::size_t count, const ClaimsSession* session) {
-    const char* each = count > 1 ? "EACH function above" : "the function above";
-    const std::string handle = session && !session->handle.empty() ? session->handle : "YOUR_HANDLE";
-    std::vector<std::string> lines = {
-        "======================================================================",
-        "REQUIRED — CLAIMS (do this BEFORE writing code; do not skip)",
-        "======================================================================",
-        "Human and agent workers coordinate via CLAIMS.md at the decomp repo root.",
-        "Ignoring claims wastes parallel effort. Treat this as a hard gate.",
-        "",
-        "BEFORE matching / editing:",
-        "  0. Pull the latest changes, review, and work from there. Assume all local files are stale (working tree, branches, cached copies) until you have pulled and reviewed the default branch / remote tip.",
-        "  1. Open and read CLAIMS.md (repo root). Note active rows.",
-        std::string("  2. For ") + each +
-            ": if someone else already has an active claim on that module/addr range, SKIP it (do not match over their claim). Rows whose Who is \"" +
-            handle + "\" or \"" + handle + " (…)\" / \"" + handle + "/…\" are YOUR locks (same GitHub login) — treat them as yours (renew / done / release). Do not skip them.",
-        "  3. Claim your work under handle \"" + handle + "\" BEFORE the first edit:",
-        "     Who/handle MUST be exactly \"" + handle +
-            "\" (the operator GitHub login). Do NOT write \"" + handle + " (Grok)\", \"" + handle + " (Claude)\", \"" + handle +
-            "/agent\", or any model/harness suffix. Those decorations make the lock look like someone else and then nothing releases it.",
-        "     a) Prefer the live claims API when a key is provided below (try-lock).",
-        "     b) Always keep CLAIMS.md honest: add/update a table row for your range/function(s) — Range, Who, date, status=active — even if the API also holds a lock. Who = the exact handle above, nothing else.",
-        "     c) If tools/claims.py exists and you have CLAIMS_API_KEY / claims_key.txt, you may use: python tools/claims.py lock --module … --start 0x… --end 0x…",
-        "  4. Do not start matching until the claim is recorded (API and/or CLAIMS.md).",
-        "",
-        "WHILE working:",
-        "  - Renew API locks if you hold claim ids (TTL is finite).",
-        "  - Do not expand into unclaimed ranges without claiming them first.",
-        "",
-        "WHEN FINISHED (match, near-miss park, give-up, or session end) — MANDATORY:",
-        "  1. CLAIMS after a BYTE-IDENTICAL MATCH (verify reports MATCH):",
-        "     - Do NOT unclaim / release / drop the claim for that function.",
-        "     - Keep credit: set CLAIMS.md status to **done** (or equivalent), with a short note that it matched — never status=released and never delete the row as if you abandoned the work.",
-        "     - If the live API still holds a lock on a fully matched range, prefer leaving credit intact (done) over release; do **not** unclaim a match.",
-        "  2. CLAIMS after give-up / no match / session end without MATCH:",
-        "     - Release every API lock you took (POST …/release or tools/claims.py release).",
-        "     - Update CLAIMS.md: status=released (or remove the row). Do not leave stale active rows on abandoned work.",
-        "  3. Stop every decomp-permuter process you started (see below).",
-    };
-    if (project.claims_api && !trim_copy(*project.claims_api).empty() && session != nullptr) {
+    std::vector<std::string> lines;
+    if (project.claims_api && !trim_copy(*project.claims_api).empty()) {
+        const char* each = count > 1 ? "EACH function above" : "the function above";
+        const std::string handle = session && !session->handle.empty() ? session->handle : "YOUR_HANDLE";
         std::string api = trim_copy(*project.claims_api);
         while (!api.empty() && api.back() == '/') {
             api.pop_back();
         }
+        lines = {
+            "======================================================================",
+            "REQUIRED — CLAIMS (do this BEFORE writing code; do not skip)",
+            "======================================================================",
+            "Human and agent workers coordinate via the live claims API.",
+            "Ignoring claims wastes parallel effort. Treat this as a hard gate.",
+            "",
+            "BEFORE matching / editing:",
+            "  0. Pull the latest changes, review, and work from there. Assume all local files are stale (working tree, branches, cached copies) until you have pulled and reviewed the default branch / remote tip.",
+            std::string("  1. For ") + each +
+                ": check active locks via GET " + api + " (or let try-lock detect conflicts). If someone else already holds an active lock on that module/addr range, SKIP it. Locks whose handle is \"" +
+                handle + "\" or \"" + handle + " (…)\" / \"" + handle + "/…\" are YOUR locks (same GitHub login) — treat them as yours (renew / release). Do not skip them.",
+            "  2. Claim your work under handle \"" + handle + "\" BEFORE the first edit:",
+            "     Handle MUST be exactly \"" + handle +
+                "\" (the operator GitHub login). Do NOT write \"" + handle + " (Grok)\", \"" + handle + " (Claude)\", \"" + handle +
+                "/agent\", or any model/harness suffix. Those decorations make the lock look like someone else and then nothing releases it.",
+            "     a) Prefer the live claims API when a key is provided below (try-lock).",
+            "     b) If tools/claims.py exists and you have CLAIMS_API_KEY / claims_key.txt, you may use: python tools/claims.py lock --module … --start 0x… --end 0x…",
+            "  3. Do not start matching until the API lock is recorded.",
+            "",
+            "WHILE working:",
+            "  - Renew API locks if you hold claim ids (TTL is finite).",
+            "  - Do not expand into unclaimed ranges without claiming them first.",
+            "",
+            "WHEN FINISHED (match, near-miss park, give-up, or session end) — MANDATORY:",
+            "  1. CLAIMS after a BYTE-IDENTICAL MATCH (verify reports MATCH):",
+            "     - Do NOT unclaim / release / drop the lock for that function; leave credit intact.",
+            "  2. CLAIMS after give-up / no match / session end without MATCH:",
+            "     - Release every API lock you took (POST …/release or tools/claims.py release).",
+            "  3. Stop every decomp-permuter process you started (see below).",
+        };
+        if (session != nullptr) {
+            lines.emplace_back();
+            lines.push_back("CLAIMS API KEY (send as X-Api-Key on every write): " + session->token);
+            lines.push_back("API base: " + api);
+            lines.push_back(std::string("For ") + each + ": POST " + api +
+                            "/try-lock with JSON {\"module\": \"<module>\", \"start\": \"0x<addr>\", \"end\": \"0x<addr+size>\", \"handle\": \"" + handle +
+                            "\", \"note\": \"optional\"}.");
+            lines.push_back("Save claim.id; renew: POST " + api + "/{id}/renew {\"handle\":\"" + handle + "\"} · release: POST " + api +
+                            "/{id}/release same body.");
+            lines.push_back("Conflict → skip that function. 401 → key expired; continue without locking and tell the operator to re-sign-in. Full contract: GET " +
+                            api + "/instructions.");
+        } else {
+            lines.emplace_back();
+            lines.push_back("Live claims API is configured (" + api +
+                            ") but no session key is in this prompt — use tools/claims.py or `lagoon claims` if the operator set LAGOON_CLAIMS_API_KEY / CLAIMS_API_KEY.");
+        }
         lines.emplace_back();
-        lines.push_back("CLAIMS API KEY (send as X-Api-Key on every write): " + session->token);
-        lines.push_back("API base: " + api);
-        lines.push_back(std::string("For ") + each + ": POST " + api +
-                        "/try-lock with JSON {\"module\": \"<module>\", \"start\": \"0x<addr>\", \"end\": \"0x<addr+size>\", \"handle\": \"" + handle +
-                        "\", \"note\": \"optional\"}.");
-        lines.push_back("Save claim.id; renew: POST " + api + "/{id}/renew {\"handle\":\"" + handle + "\"} · release: POST " + api +
-                        "/{id}/release same body.");
-        lines.push_back("Conflict → skip that function. 401 → key expired; fall back to CLAIMS.md only and tell the operator to re-sign-in. Full contract: GET " +
-                        api + "/instructions.");
-        lines.emplace_back("API lock does NOT replace CLAIMS.md — still update the markdown table.");
-    } else if (project.claims_api && !trim_copy(*project.claims_api).empty()) {
-        lines.emplace_back();
-        lines.push_back("Live claims API is configured (" + *project.claims_api +
-                        ") but no session key is in this prompt — use CLAIMS.md (and tools/claims.py if the operator set CLAIMS_API_KEY).");
-    } else {
-        lines.emplace_back();
-        lines.emplace_back("No live claimsApi in project config — CLAIMS.md is the coordination surface. Do not invent an API host.");
     }
-    lines.emplace_back();
     lines.emplace_back("======================================================================");
     lines.emplace_back("REQUIRED — PERMUTER / BACKGROUND JOB CLEANUP");
     lines.emplace_back("======================================================================");

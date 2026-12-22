@@ -68,6 +68,9 @@ TEST_CASE("stock prompt shape and quick addition") {
     CHECK(text.find("model: \"<your-model-slug>\"") != std::string::npos);
     CHECK(text.find("reasoning: \"high\"") != std::string::npos);
     CHECK(text.find("harness: \"grok-build\"") != std::string::npos);
+    CHECK(text.find("CLAIMS.md") == std::string::npos);
+    CHECK(text.find("REQUIRED — CLAIMS") == std::string::npos);
+    CHECK(text.find("REQUIRED — PERMUTER / BACKGROUND JOB CLEANUP") != std::string::npos);
 
     auto second = sample_fn();
     second.name = "func_b";
@@ -188,4 +191,24 @@ TEST_CASE("local lagoon config overrides the atlas pin") {
     CHECK(text.find("COMPILER: mwccarm 1.2/sp2p3") == std::string::npos);
     CHECK(text.find("--version 2004/b56") != std::string::npos);
     CHECK(text.find("--version 1.2/sp2p3") == std::string::npos);
+}
+
+TEST_CASE("prompt claims block uses live claimsApi without CLAIMS.md") {
+    auto project = sample_project();
+    project.claims_api = "https://claims.example/api/claims/";
+    chaos::FunctionPrompt item{sample_fn(), std::nullopt};
+
+    const auto no_session = chaos::build_prompt(project, {item}, {});
+    CHECK(no_session.find("REQUIRED — CLAIMS") != std::string::npos);
+    CHECK(no_session.find("https://claims.example/api/claims") != std::string::npos);
+    CHECK(no_session.find("CLAIMS API KEY") == std::string::npos);
+    CHECK(no_session.find("CLAIMS.md") == std::string::npos);
+
+    chaos::PromptOptions with_session;
+    with_session.claims_session = chaos::ClaimsSession{"tok_secret", "lunavyqo"};
+    const auto live = chaos::build_prompt(project, {item}, with_session);
+    CHECK(live.find("REQUIRED — CLAIMS") != std::string::npos);
+    CHECK(live.find("CLAIMS API KEY (send as X-Api-Key on every write): tok_secret") != std::string::npos);
+    CHECK(live.find("POST https://claims.example/api/claims/try-lock") != std::string::npos);
+    CHECK(live.find("CLAIMS.md") == std::string::npos);
 }

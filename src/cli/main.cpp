@@ -404,7 +404,7 @@ int main(int argc, char** argv) {
             if (db.project && db.project->claims_api) {
                 fmt::print("claimsApi:       {}\n", *db.project->claims_api);
             } else {
-                fmt::print("claimsApi:       (none — CLAIMS.md only if present)\n");
+                fmt::print("claimsApi:       (none)\n");
             }
             return 0;
         }
@@ -418,9 +418,8 @@ int main(int argc, char** argv) {
             }
             const auto& db = loaded.value().first;
             const std::string* api = db.project && db.project->claims_api ? &*db.project->claims_api : nullptr;
-            const std::string* github = db.project && !db.project->github.empty() ? &db.project->github : nullptr;
             std::vector<chaos::Claim> claim_rows;
-            auto claims_loaded = chaos::load_claims(client, api, github);
+            auto claims_loaded = chaos::load_claims(client, api);
             if (claims_loaded) {
                 claim_rows = std::move(claims_loaded.value().first);
             }
@@ -588,18 +587,7 @@ int main(int argc, char** argv) {
                 if (auto resolved = resolve_claims_api(client, args, list_api)) {
                     api = resolved.value();
                 }
-                std::optional<std::string> github;
-                if (!atlas_missing(args)) {
-                    if (auto loaded = load_db(client, args)) {
-                        if (loaded.value().first.project && !loaded.value().first.project->github.empty()) {
-                            github = loaded.value().first.project->github;
-                        }
-                    }
-                    if (!github && !args.repo.empty()) {
-                        github = args.repo;
-                    }
-                }
-                auto listed = chaos::load_claims(client, api.empty() ? nullptr : &api, github ? &*github : nullptr);
+                auto listed = chaos::load_claims(client, api.empty() ? nullptr : &api);
                 if (!listed) {
                     return fail(listed.message());
                 }

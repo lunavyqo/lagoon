@@ -51,7 +51,7 @@ Unpack and put `lagoon` (or `lagoon.exe`) on your `PATH`.
   attempt tree; user TOML under `~/.config/lagoon/templates`). Prompt `h` can attach Hex-Rays or Ghidra
   dumps ([docs](docs/hexrays-mcp.md))
 - Optional **pluggable claims** coordination: any HTTP coordinator via
-  `project.claimsApi` (sm64ds uses tangos.dev) + `CLAIMS.md` merge; TUI can
+  `project.claimsApi` (sm64ds uses tangos.dev); TUI can
   **sign in / try-lock / renew / release** like the web viewer (`L` selected,
   `A` all batches / Claims page)
 
@@ -99,7 +99,7 @@ match provenance, **`y`** / **`w`** cycle reasoning · harness (prefilled into
 The coordinator URL comes from the atlas (`project.claimsApi`), or `--api`:
 
 ```bash
-# List locks (API + CLAIMS.md)
+# List active locks
 lagoon claims list --repo https://github.com/you/your-decomp
 
 # Write path (any coordinator that implements try-lock / renew / release)

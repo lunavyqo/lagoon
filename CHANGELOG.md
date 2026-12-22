@@ -76,6 +76,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **`CLAIMS.md` support.** Removed `parse_claims_md`, raw GitHub `CLAIMS.md`
+  fetching in `load_claims`, and all `CLAIMS.md` prompt instructions and docs.
+  Live HTTP `project.claimsApi` coordination, the TUI Claims page, and
+  `lagoon claims` CLI commands remain intact; prompts now omit the claims block
+  when `project.claimsApi` is not configured.
+
 - **Prompt model selector.** Removed the hardcoded `provenance_models` list,
   the TUI `m` model picker overlay, and `provenance_model` config prefill;
   agents report their own model slug in `MATCH_RESULT.matchProvenance`.

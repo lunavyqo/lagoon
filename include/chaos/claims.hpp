@@ -61,7 +61,6 @@ struct WriteResponse {
 [[nodiscard]] Result<void> clear_saved_auth();
 [[nodiscard]] std::vector<MyClaimRecord> load_my_claims();
 [[nodiscard]] Result<void> open_in_browser(std::string_view url);
-[[nodiscard]] std::vector<Claim> parse_claims_md(std::string_view text);
 [[nodiscard]] std::unordered_map<std::string, std::string> merge_locked_map(const std::vector<ChaosFunction>& functions, const std::vector<Claim>& claims);
 
 class ClaimsClient {
@@ -82,7 +81,6 @@ public:
 };
 
 [[nodiscard]] Result<ClaimsSession> session_from_gh_cli(const ClaimsClient& client);
-[[nodiscard]] Result<std::pair<std::vector<Claim>, bool>> load_claims(const HttpClient& client, const std::string* claims_api,
-                                                                      const std::string* github);
+[[nodiscard]] Result<std::pair<std::vector<Claim>, bool>> load_claims(const HttpClient& client, const std::string* claims_api);
 
 }  // namespace chaos

@@ -665,8 +665,7 @@ void App::refresh_claims() {
         return;
     }
     const std::string* api = db->project && db->project->claims_api ? &*db->project->claims_api : nullptr;
-    const std::string* github = db->project && !db->project->github.empty() ? &db->project->github : nullptr;
-    auto claims = load_claims(client, api, github);
+    auto claims = load_claims(client, api);
     if (claims) {
         locked = merge_locked_map(db->functions, claims.value().first);
         claims_status = std::to_string(claims.value().first.size()) + (claims.value().second ? " live" : " offline");
