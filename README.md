@@ -47,9 +47,9 @@ Unpack and put `lagoon` (or `lagoon.exe`) on your `PATH`.
   **`g`** / **`Shift+g`** to launch **Grok / Codex / Claude / Cursor / OpenCode / Antigravity** —
   one separate terminal window per non-empty batch (set `local_repo` per
   project; default agent configurable), and **`Shift+b`** clear active batch;
-  **multiple templates** (built-in `lagoon` = match + provenance /
-  attempt tree; user TOML under `~/.config/lagoon/templates`). Prompt `h` can attach Hex-Rays or Ghidra
-  dumps ([docs](docs/hexrays-mcp.md))
+  **multiple templates** (built-in `lagoon` plus user TOML under
+  `~/.config/lagoon/templates`), and optional near-miss / decompiler draft
+  attachment (`d` / `h`)
 - Optional **pluggable claims** coordination: any HTTP coordinator via
   `project.claimsApi` (sm64ds uses tangos.dev); TUI can
   **sign in / try-lock / renew / release** like the web viewer (`L` selected,
@@ -89,10 +89,9 @@ lagoon templates default short
 ```
 
 Prompt templates: [`docs/prompt-templates.md`](docs/prompt-templates.md). In the
-TUI Prompt page: **`t`** cycles, **`n`** new template, **`e`** edit current
-user template (`$EDITOR`/`nano`), **`Shift+t`** sets the default. For
-match provenance, **`y`** / **`w`** cycle reasoning · harness (prefilled into
-`MATCH_RESULT`; agents fill in their own model slug).
+TUI Prompt page: **`t`** cycles (and saves the default), **`n`** creates a new
+template, **`e`** edits the current user template (`$EDITOR`/`nano`), **`d`**
+toggles near-miss drafts, and **`h`** toggles decompiler drafts.
 
 ### Claims (optional, pluggable)
 

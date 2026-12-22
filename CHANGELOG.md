@@ -76,6 +76,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **Legacy prompt boilerplate and SM64DS/NDS assumptions.** Stripped the old
+  `idalib-mcp` (`idb_list`/`idb_open`/`force_recompile`) workflow, NDS `arm9`/
+  `arm7`/overlay ELF wrapping (`overlays.yaml`, `write_arm_le_elf`), tool-silence
+  gag rules, hardcoded SM64DS tool/doc references (`tools/abrow.py`,
+  `sec 6e-6g`, `tools/permuter`/`mwccarm`, `nearmiss/db.jsonl`,
+  `tools/claims.py`), the `MATCH_RESULT` / attempt-tree / `BEFORE YOU FINISH`
+  prompt boilerplate (and its `y`/`w` provenance pickers), hardcoded two-track
+  draft PR policy, Ghidra-specific flag/option naming (`--no-ghidra`,
+  `--ghidra-dir`, `--hexrays-dir` replaced by `--no-decompiler` and
+  `--decompiler-dir`), and legacy template aliases (`lagoon-experimental`,
+  `chaos-experimental`, `chaos-viewer`).
+
 - **`CLAIMS.md` support.** Removed `parse_claims_md`, raw GitHub `CLAIMS.md`
   fetching in `load_claims`, and all `CLAIMS.md` prompt instructions and docs.
   Live HTTP `project.claimsApi` coordination, the TUI Claims page, and

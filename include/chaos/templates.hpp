@@ -12,11 +12,7 @@
 namespace chaos {
 
 inline constexpr const char* builtin_template_id = "lagoon";
-inline constexpr const char* builtin_template_name = "Lagoon (match + provenance)";
-
-inline constexpr std::string_view provenance_reasoning_levels[] = {"max", "xhigh", "high", "medium", "low", "none"};
-inline constexpr std::string_view provenance_harness_presets[] = {"grok-build", "cursor-agent", "claude-code", "codex",
-                                                                  "opencode",   "antigravity",  "manual"};
+inline constexpr const char* builtin_template_name = "Lagoon";
 
 struct UserConfig {
     std::string default_template = builtin_template_id;
@@ -37,8 +33,6 @@ struct UserConfig {
     std::optional<std::string> grok_default_repo;
     bool agent_isolate_worktrees = true;
     std::optional<std::string> grok_terminal;
-    std::string provenance_reasoning = "high";
-    std::string provenance_harness = "grok-build";
 };
 
 struct UserTemplateFile {
@@ -71,10 +65,6 @@ struct TemplateStore {
     [[nodiscard]] std::string cycle_id(std::string_view current, int delta) const;
     [[nodiscard]] Result<void> set_default(std::string_view id);
     [[nodiscard]] Result<void> set_default_agent(std::string_view agent_id);
-    [[nodiscard]] std::string provenance_reasoning() const;
-    [[nodiscard]] std::string provenance_harness() const;
-    [[nodiscard]] Result<std::string> cycle_provenance_reasoning(int delta);
-    [[nodiscard]] Result<std::string> cycle_provenance_harness(int delta);
     void reload();
     [[nodiscard]] const std::filesystem::path* path_for(std::string_view id) const;
     [[nodiscard]] Result<std::filesystem::path> editable_path(std::string_view id) const;
@@ -83,14 +73,13 @@ struct TemplateStore {
                                              const PromptOptions& options) const;
 };
 
-[[nodiscard]] std::string_view canonical_template_id(std::string_view id);
 [[nodiscard]] bool is_builtin_template_id(std::string_view id);
 [[nodiscard]] UserConfig load_user_config(const std::filesystem::path& path);
 [[nodiscard]] Result<void> save_user_config(const std::filesystem::path& path, const UserConfig& config);
 [[nodiscard]] std::string preferred_editor();
 [[nodiscard]] Result<void> open_in_editor(const std::filesystem::path& path);
 [[nodiscard]] Result<std::string> sanitize_template_id(std::string_view raw);
-[[nodiscard]] std::string chaos_viewer_scaffold_toml(std::string_view display_name);
+[[nodiscard]] std::string lagoon_scaffold_toml(std::string_view display_name);
 [[nodiscard]] std::string render_user_template(const UserTemplateFile& file, const ProjectConfig& project,
                                                const std::vector<FunctionPrompt>& functions, const PromptOptions& options);
 
