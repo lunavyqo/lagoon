@@ -164,3 +164,74 @@ TEST_CASE("repo resolution prefers the profile path") {
     REQUIRE(got.has_value());
     CHECK(std::filesystem::equivalent(*got, repo));
 }
+
+TEST_CASE("custom worktreeLinks with nested dirs and headless MCP suppression") {
+    TempDir dir;
+    chaos::set_env_var("LAGOON_HOME", chaos::path_to_utf8(dir.path).c_str());
+
+    chaos::set_env_var("LAGOON_DISABLE_MCP", "1");
+    CHECK(chaos::disable_mcp_enabled());
+    chaos::set_env_var("LAGOON_DISABLE_MCP", "0");
+    CHECK_FALSE(chaos::disable_mcp_enabled());
+    chaos::unset_env_var("LAGOON_DISABLE_MCP");
+
+    const auto oc_cfg = chaos::write_opencode_no_mcp_config();
+    REQUIRE(oc_cfg.ok());
+    const auto oc_body = chaos::read_text_file(oc_cfg.value());
+    REQUIRE(oc_body.ok());
+    CHECK(oc_body.value().find("\"compaction\"") != std::string::npos);
+
+    const auto prompt = chaos::path_from_utf8("/tmp/p.md");
+    const auto cwd = chaos::path_from_utf8("/repo");
+    const auto ps_oc = chaos::agent_powershell_script(chaos::AgentKind::OpenCode, chaos::path_from_utf8("opencode.cmd"), prompt, &cwd, {},
+                                                      chaos::GrokLaunchMode::Interactive, &oc_cfg.value());
+    CHECK(ps_oc.find("$env:OPENCODE_CONFIG = '") != std::string::npos);
+    const auto sh_oc = chaos::agent_shell_command(chaos::AgentKind::OpenCode, chaos::path_from_utf8("/usr/bin/opencode"), prompt, &cwd, {},
+                                                  chaos::GrokLaunchMode::Interactive, &oc_cfg.value());
+    CHECK(sh_oc.find("OPENCODE_CONFIG='") != std::string::npos);
+
+    if (chaos::which_cmd("git")) {
+        const auto repo = dir.path / "primary-nested";
+        std::filesystem::create_directories(repo / "asm");
+        std::filesystem::create_directories(repo / "build" / "ida");
+        std::filesystem::create_directories(repo / "build" / "other");
+        REQUIRE(chaos::write_text_file(repo / "README", "hi").ok());
+        REQUIRE(chaos::write_text_file(repo / "asm" / "text.s", "nop\n").ok());
+        REQUIRE(chaos::write_text_file(repo / "build" / "ida" / "sample.c", "void f(void){}\n").ok());
+        REQUIRE(chaos::write_text_file(repo / "build" / "other" / "local.o", "obj").ok());
+        const auto git = *chaos::which_cmd("git");
+        CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "init"}, nullptr, true).ok());
+        CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "config", "user.email", "test@example.com"}, nullptr, true).ok());
+        CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "config", "user.name", "test"}, nullptr, true).ok());
+        CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "add", "README"}, nullptr, true).ok());
+        CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "-c", "commit.gpgsign=false", "commit", "-m", "init"}, nullptr, true).ok());
+
+        const std::vector<std::string> links = {"asm", "build/ida"};
+        const std::string tag = "nested";
+        auto worktree = chaos::prepare_agent_worktree(repo, &tag, &links);
+        REQUIRE(worktree.ok());
+        CHECK(std::filesystem::exists(worktree.value() / "asm" / "text.s"));
+        CHECK(std::filesystem::exists(worktree.value() / "build" / "ida" / "sample.c"));
+        // build/ itself must NOT be symlinked to primary/build so parallel builds stay isolated.
+        CHECK_FALSE(std::filesystem::exists(worktree.value() / "build" / "other" / "local.o"));
+
+        REQUIRE(chaos::write_grok_no_mcp_config(worktree.value(), repo).ok());
+        CHECK(std::filesystem::is_regular_file(worktree.value() / ".grok" / "config.toml"));
+        const auto exclude = chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "rev-parse", "--git-path", "info/exclude"}, nullptr, false);
+        REQUIRE(exclude.ok());
+        auto exclude_path = chaos::path_from_utf8(chaos::trim_copy(exclude.out));
+        if (!exclude_path.is_absolute()) {
+            exclude_path = repo / exclude_path;
+        }
+        const auto ex_text = chaos::read_text_file(exclude_path);
+        REQUIRE(ex_text.ok());
+        CHECK(ex_text.value().find(".grok/") != std::string::npos);
+
+        // Cleanly unlink junctions before removing the worktree.
+        std::error_code ec;
+        std::filesystem::remove(worktree.value() / "build" / "ida", ec);
+        std::filesystem::remove(worktree.value() / "asm", ec);
+        (void)chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "worktree", "remove", "--force", chaos::path_to_utf8(worktree.value())}, nullptr, true);
+    }
+    chaos::unset_env_var("LAGOON_HOME");
+}

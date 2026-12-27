@@ -25,6 +25,8 @@ struct PromptOptions {
     bool include_decompiler_draft = true;
     std::optional<std::filesystem::path> decompiler_dir;
     std::optional<std::filesystem::path> local_repo;
+    std::optional<std::filesystem::path> context_cwd;
+    bool run_context_command = true;
     std::optional<std::string> quick_addition;
 };
 
@@ -36,8 +38,14 @@ struct FunctionPrompt {
 [[nodiscard]] std::string append_quick_addition(std::string body, const PromptOptions& options);
 [[nodiscard]] bool is_decompiler_scaffold_text(std::string_view text);
 [[nodiscard]] std::optional<std::string> load_decomp_dump_file(const std::filesystem::path& dir, std::uint64_t addr);
+[[nodiscard]] std::optional<std::string> load_decomp_dump_for_function(const std::filesystem::path& dir, const ChaosFunction& function);
 [[nodiscard]] std::optional<std::string> resolve_decompiler_draft(const ChaosFunction& function, const FunctionDetail* detail,
                                                                   const PromptOptions& options);
+[[nodiscard]] std::optional<std::string> resolve_decompiler_draft(const ProjectConfig& project, const ChaosFunction& function,
+                                                                  const FunctionDetail* detail, const PromptOptions& options);
+[[nodiscard]] std::optional<std::string> resolve_function_context(const ProjectConfig& project, const ChaosFunction& function,
+                                                                  const PromptOptions& options);
+void clear_context_cache();
 [[nodiscard]] std::optional<NearMissDraft> resolve_near_miss_draft(const ChaosFunction& function, const FunctionDetail* detail,
                                                                    const PromptOptions& options);
 [[nodiscard]] std::string build_prompt(const ProjectConfig& project, const std::vector<FunctionPrompt>& functions, const PromptOptions& options);

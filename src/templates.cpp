@@ -113,14 +113,7 @@ std::string expand_global(std::string text, const ProjectConfig& project, std::s
 }
 
 std::string fill_fn_placeholders(std::string text, const ProjectConfig& project, const ChaosFunction& function) {
-    text = replace_all(std::move(text), "{github}", project.github);
-    text = replace_all(std::move(text), "{name}", function.name);
-    text = replace_all(std::move(text), "{module}", function.module);
-    text = replace_all(std::move(text), "{addrHex}", format_hex(function.addr));
-    text = replace_all(std::move(text), "{sizeHex}", format_hex(function.size));
-    text = replace_all(std::move(text), "{addr}", format_u64(function.addr));
-    text = replace_all(std::move(text), "{size}", format_u64(function.size));
-    return text;
+    return fill_template(text, project, function);
 }
 
 std::string expand_function(std::string text, const ProjectConfig& project, const ChaosFunction& function, const FunctionDetail* detail,
@@ -143,18 +136,24 @@ std::string expand_function(std::string text, const ProjectConfig& project, cons
         section_draft = "NEAR-MISS DRAFT (" + draft_div +
                         " instruction(s) from matching) — start from this and verify to MATCH:\n```c\n" + draft + "\n```";
     }
-    if (const auto decomp = resolve_decompiler_draft(function, detail, options)) {
-        const std::string body = trim_end_copy(*decomp);
-        const std::string block =
-            "DECOMPILER DRAFT (approximate C — NOT byte-matching). Use for structure/types/callees, then rewrite until verify reports MATCH:\n```c\n" +
-            body + "\n```";
-        if (section_draft.empty()) {
-            section_draft = block;
-        } else {
-            section_draft += "\n\n" + block;
-        }
-        if (draft.empty()) {
-            draft = body;
+    const auto context = resolve_function_context(project, function, options);
+    const std::string context_text = context ? *context : std::string();
+    const bool context_has_decomp =
+        context && (context->find("Hex-Rays") != std::string::npos || context->find("DECOMPILER DRAFT") != std::string::npos);
+    if (!context_has_decomp) {
+        if (const auto decomp = resolve_decompiler_draft(project, function, detail, options)) {
+            const std::string body = trim_end_copy(*decomp);
+            const std::string block =
+                "DECOMPILER DRAFT (approximate C — NOT byte-matching). Use for structure/types/callees, then rewrite until verify reports MATCH:\n```c\n" +
+                body + "\n```";
+            if (section_draft.empty()) {
+                section_draft = block;
+            } else {
+                section_draft += "\n\n" + block;
+            }
+            if (draft.empty()) {
+                draft = body;
+            }
         }
     }
     std::string disasm;
@@ -212,6 +211,8 @@ std::string expand_function(std::string text, const ProjectConfig& project, cons
         {"{draft_div}", draft_div},
         {"{section_draft}", section_draft},
         {"{section_disasm}", section_disasm},
+        {"{section_context}", context_text},
+        {"{context}", context_text},
         {"{disasm}", disasm},
         {"{draft}", draft},
         {"{pool}", pool},
@@ -345,6 +346,9 @@ UserConfig load_user_config(const std::filesystem::path& path) {
         if (auto value = table["agent_isolate_worktrees"].value<bool>()) {
             config.agent_isolate_worktrees = *value;
         }
+        if (auto value = table["disable_mcp"].value<bool>()) {
+            config.disable_mcp = *value;
+        }
         config.grok_terminal = read_string(table, "grok_terminal");
     } catch (const std::exception&) {
         return UserConfig{};
@@ -371,6 +375,7 @@ Result<void> save_user_config(const std::filesystem::path& path, const UserConfi
     out << "opencode_extra_args = " << toml_array(config.opencode_extra_args) << '\n';
     write_optional(out, "grok_default_repo", config.grok_default_repo);
     out << "agent_isolate_worktrees = " << (config.agent_isolate_worktrees ? "true" : "false") << '\n';
+    out << "disable_mcp = " << (config.disable_mcp ? "true" : "false") << '\n';
     write_optional(out, "grok_terminal", config.grok_terminal);
     return write_text_file(path, out.str());
 }

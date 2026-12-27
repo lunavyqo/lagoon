@@ -1,8 +1,10 @@
 #pragma once
 
 #include "chaos/result.hpp"
+#include "chaos/schema.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -48,17 +50,24 @@ struct LaunchReport {
 [[nodiscard]] std::string with_repo_preamble(std::string_view prompt, const std::filesystem::path* repo);
 [[nodiscard]] std::string with_repo_preamble_ex(std::string_view prompt, const std::filesystem::path* repo, const std::filesystem::path* primary);
 [[nodiscard]] bool agent_isolate_worktrees_enabled();
+[[nodiscard]] bool disable_mcp_enabled();
 [[nodiscard]] std::string sanitize_worktree_slug(std::string_view tag);
 inline constexpr const char* agent_worktree_dir = ".lagoon-worktrees";
 [[nodiscard]] Result<std::filesystem::path> prepare_agent_worktree(const std::filesystem::path& primary, const std::string* tag);
+[[nodiscard]] Result<std::filesystem::path> prepare_agent_worktree(const std::filesystem::path& primary, const std::string* tag,
+                                                                   const std::vector<std::string>* worktree_links);
+[[nodiscard]] Result<void> write_grok_no_mcp_config(const std::filesystem::path& worktree, const std::filesystem::path& primary);
+[[nodiscard]] Result<std::filesystem::path> write_opencode_no_mcp_config();
 [[nodiscard]] std::optional<std::filesystem::path> resolve_repo_cwd(const std::string* profile_local_repo, const std::string* config_default_repo,
                                                                     const std::string* load_input, const std::filesystem::path* source_path);
 [[nodiscard]] std::optional<std::filesystem::path> cwd_from_load_input(const std::string* load_input, const std::filesystem::path* source_path);
 [[nodiscard]] std::string applescript_string(std::string_view text);
 [[nodiscard]] std::string agent_shell_command(AgentKind agent, const std::filesystem::path& bin, const std::filesystem::path& prompt_path,
-                                              const std::filesystem::path* cwd, const std::vector<std::string>& extra_args, GrokLaunchMode grok_mode);
+                                              const std::filesystem::path* cwd, const std::vector<std::string>& extra_args, GrokLaunchMode grok_mode,
+                                              const std::filesystem::path* opencode_config = nullptr);
 [[nodiscard]] std::string agent_powershell_script(AgentKind agent, const std::filesystem::path& bin, const std::filesystem::path& prompt_path,
-                                                  const std::filesystem::path* cwd, const std::vector<std::string>& extra_args, GrokLaunchMode grok_mode);
+                                                  const std::filesystem::path* cwd, const std::vector<std::string>& extra_args, GrokLaunchMode grok_mode,
+                                                  const std::filesystem::path* opencode_config = nullptr);
 [[nodiscard]] std::string grok_shell_command(const std::filesystem::path& bin, GrokLaunchMode mode, const std::filesystem::path& prompt_path,
                                              const std::filesystem::path* cwd, const std::vector<std::string>& extra_args);
 [[nodiscard]] Result<std::string> spawn_in_new_terminal(TerminalHost host, std::string_view shell_cmd);
@@ -72,5 +81,22 @@ inline constexpr const char* agent_worktree_dir = ".lagoon-worktrees";
 [[nodiscard]] Result<LaunchReport> launch_agent_tagged(AgentKind agent, std::string_view prompt, const std::string* bin_override,
                                                        std::optional<std::filesystem::path> repo_cwd, const std::vector<std::string>& extra_args,
                                                        TerminalHost terminal, GrokLaunchMode grok_mode, const std::string* handoff_tag);
+
+struct LaunchOptions {
+    AgentKind agent = AgentKind::Grok;
+    std::string prompt;
+    const std::string* bin_override = nullptr;
+    std::optional<std::filesystem::path> repo_cwd;
+    std::vector<std::string> extra_args;
+    TerminalHost terminal = TerminalHost::Auto;
+    GrokLaunchMode grok_mode = GrokLaunchMode::Interactive;
+    const std::string* handoff_tag = nullptr;
+    std::optional<ProjectConfig> project;
+    std::vector<ChaosFunction> functions;
+    std::optional<bool> disable_mcp;
+    std::function<std::string(const std::filesystem::path& effective_cwd)> render_prompt;
+};
+
+[[nodiscard]] Result<LaunchReport> launch_agent_with_options(const LaunchOptions& options);
 
 }  // namespace chaos

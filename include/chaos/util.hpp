@@ -42,6 +42,8 @@ void unset_env_var(const char* name);
 [[nodiscard]] std::string format_u64(std::uint64_t value);
 [[nodiscard]] std::string format_hex(std::uint64_t value);
 [[nodiscard]] std::string format_hex_pad(std::uint64_t value, int width);
+[[nodiscard]] std::string format_hex_upper(std::uint64_t value);
+[[nodiscard]] std::string format_hex_pad_upper(std::uint64_t value, int width);
 [[nodiscard]] std::string format_dec_pad(std::uint64_t value, int width);
 [[nodiscard]] std::string format_f64(double value);
 [[nodiscard]] std::string format_pct(std::uint64_t numerator, std::uint64_t denominator);
@@ -58,6 +60,7 @@ struct CommandOutput {
 
 [[nodiscard]] CommandOutput run_command(const std::filesystem::path& program, const std::vector<std::string>& args,
                                         const std::filesystem::path* cwd, bool quiet);
+[[nodiscard]] CommandOutput run_shell_command(std::string_view command, const std::filesystem::path* cwd, bool quiet = false);
 
 [[nodiscard]] std::optional<std::filesystem::path> which_cmd(std::string_view name);
 

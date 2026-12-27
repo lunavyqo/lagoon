@@ -428,7 +428,7 @@ std::optional<std::filesystem::path> existing_decompiler_dir() {
             return path;
         }
     }
-    for (const char* fallback : {"hexrays_out", "ghidra_out"}) {
+    for (const char* fallback : {"hexrays_out", "ghidra_out", "build/ida/decompiled"}) {
         const auto local = path_from_utf8(fallback);
         std::error_code error;
         if (std::filesystem::is_directory(local, error)) {
@@ -488,7 +488,8 @@ struct App {
     void bind_checkout();
     void refresh_claims();
     void rebuild();
-    [[nodiscard]] std::string render_batch_prompt(const std::vector<std::string>& ids);
+    [[nodiscard]] std::string render_batch_prompt(const std::vector<std::string>& ids,
+                                                  const std::filesystem::path* context_cwd = nullptr);
     void rebuild_prompt();
     [[nodiscard]] PromptOptions options() const;
     [[nodiscard]] ProjectConfig project_config() const;
@@ -628,7 +629,7 @@ void App::rebuild() {
     }
 }
 
-std::string App::render_batch_prompt(const std::vector<std::string>& ids) {
+std::string App::render_batch_prompt(const std::vector<std::string>& ids, const std::filesystem::path* context_cwd) {
     if (!db) {
         return {};
     }
@@ -650,7 +651,11 @@ std::string App::render_batch_prompt(const std::vector<std::string>& ids) {
         items.push_back(std::move(item));
     }
     const auto project = project_config();
-    const auto rendered = templates.render(templates.default_id(), project, items, options());
+    auto opts = options();
+    if (context_cwd != nullptr) {
+        opts.context_cwd = *context_cwd;
+    }
+    const auto rendered = templates.render(templates.default_id(), project, items, opts);
     return rendered ? rendered.value() : rendered.message();
 }
 
@@ -823,19 +828,46 @@ void App::launch(AgentKind kind) {
     std::vector<std::string> errors;
     std::optional<std::string> clipboard_prompt;
 
+    const auto project = project_config();
+    const bool suppress_mcp = disable_mcp_enabled();
     for (const std::size_t slot_index : non_empty) {
         const auto& ids = batches.slots[slot_index];
-        const std::string prompt = render_batch_prompt(ids);
-        if (trim_copy(prompt).empty()) {
-            errors.push_back("batch " + std::to_string(slot_index + 1) + ": empty prompt");
-            continue;
-        }
-        if (!clipboard_prompt || slot_index == batches.active) {
-            clipboard_prompt = prompt;
+        std::vector<ChaosFunction> batch_fns;
+        batch_fns.reserve(ids.size());
+        if (db) {
+            for (const auto& id : ids) {
+                if (const auto* fn = db->find_by_id(id)) {
+                    batch_fns.push_back(*fn);
+                }
+            }
         }
         const std::string tag = "batch" + std::to_string(slot_index + 1);
-        auto report = launch_agent_tagged(kind, prompt, override_bin, cwd, *extra, host, mode, multi ? &tag : nullptr);
+        LaunchOptions launch_opts;
+        launch_opts.agent = kind;
+        launch_opts.bin_override = override_bin;
+        launch_opts.repo_cwd = cwd;
+        launch_opts.extra_args = *extra;
+        launch_opts.terminal = host;
+        launch_opts.grok_mode = mode;
+        launch_opts.handoff_tag = multi ? &tag : nullptr;
+        launch_opts.project = project;
+        launch_opts.functions = std::move(batch_fns);
+        launch_opts.disable_mcp = suppress_mcp;
+        std::string last_rendered;
+        launch_opts.render_prompt = [&](const std::filesystem::path& effective_cwd) {
+            last_rendered = render_batch_prompt(ids, &effective_cwd);
+            return last_rendered;
+        };
+        if (!cwd) {
+            last_rendered = render_batch_prompt(ids);
+            launch_opts.prompt = last_rendered;
+            launch_opts.render_prompt = nullptr;
+        }
+        auto report = launch_agent_with_options(launch_opts);
         if (report) {
+            if ((!clipboard_prompt || slot_index == batches.active) && !last_rendered.empty()) {
+                clipboard_prompt = last_rendered;
+            }
             ++opened;
             total_fn += ids.size();
             last_terminal = report.value().terminal;

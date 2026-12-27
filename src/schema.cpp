@@ -154,6 +154,10 @@ ProjectConfig project_from_json(const nlohmann::json& object) {
     project.claims_api = json_string(object, "claimsApi");
     project.claims_auth_url = json_string(object, "claimsAuthUrl");
     project.discord = json_string(object, "discord");
+    project.worktree_links = json_string_array(object, "worktreeLinks");
+    project.decompiler_dir = json_string(object, "decompilerDir");
+    project.prepare_command = json_string(object, "prepareCommand");
+    project.context_command = json_string(object, "contextCommand");
     return project;
 }
 
@@ -272,6 +276,12 @@ void ProjectConfig::overlay_nonempty(const ProjectConfig& other) {
     take_opt(claims_api, other.claims_api);
     take_opt(claims_auth_url, other.claims_auth_url);
     take_opt(discord, other.discord);
+    if (other.worktree_links) {
+        worktree_links = other.worktree_links;
+    }
+    take_opt(decompiler_dir, other.decompiler_dir);
+    take_opt(prepare_command, other.prepare_command);
+    take_opt(context_command, other.context_command);
 }
 
 ProjectConfig ProjectConfig::resolve_for_prompt(const ProjectConfig& atlas, const std::filesystem::path* local_repo) {
@@ -481,13 +491,28 @@ std::string fill_template(std::string_view text, const ProjectConfig& project, c
         }
         out = std::move(next);
     };
+    const std::uint64_t end_addr = fn.addr + fn.size;
+    const std::string mod_lower = ascii_lower(fn.module);
+    const auto dot_pos = mod_lower.find('.');
+    const std::string mod_stem = dot_pos == std::string::npos ? mod_lower : mod_lower.substr(0, dot_pos);
+    const auto sep_pos = mod_stem.find('_');
+    const std::string mod_short = sep_pos == std::string::npos ? mod_stem : mod_stem.substr(0, sep_pos);
     replace_all("{github}", project.github);
     replace_all("{name}", fn.name);
+    replace_all("{moduleShort}", mod_short);
+    replace_all("{moduleStem}", mod_stem);
+    replace_all("{moduleLower}", mod_lower);
     replace_all("{module}", fn.module);
-    replace_all("{addr}", format_u64(fn.addr));
+    replace_all("{srcPath}", fn.src_path.value_or(""));
+    replace_all("{addrHexUpper}", format_hex_upper(fn.addr));
     replace_all("{addrHex}", format_hex(fn.addr));
-    replace_all("{size}", format_u64(fn.size));
+    replace_all("{addr}", format_u64(fn.addr));
+    replace_all("{endHexUpper}", format_hex_upper(end_addr));
+    replace_all("{endHex}", format_hex(end_addr));
+    replace_all("{end}", format_u64(end_addr));
+    replace_all("{sizeHexUpper}", format_hex_upper(fn.size));
     replace_all("{sizeHex}", format_hex(fn.size));
+    replace_all("{size}", format_u64(fn.size));
     return out;
 }
 

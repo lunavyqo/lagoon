@@ -169,3 +169,63 @@ TEST_CASE("prompt claims block uses live claimsApi without legacy tool or CLAIMS
     CHECK(live.find("CLAIMS.md") == std::string::npos);
     CHECK(live.find("tools/claims.py") == std::string::npos);
 }
+
+TEST_CASE("module-nested decompiler dumps and contextCommand hook") {
+    TempDir dir;
+    std::filesystem::create_directories(dir.path / "build" / "ida" / "decompiled" / "adv");
+    std::filesystem::create_directories(dir.path / "build" / "ida" / "decompiled" / "slus");
+    REQUIRE(chaos::write_text_file(dir.path / "build" / "ida" / "decompiled" / "adv" / "func_8006737C.c",
+                                   "/* Hex-Rays */\nvoid func_8006737C(void) {}\n")
+                .ok());
+    REQUIRE(chaos::write_text_file(dir.path / "build" / "ida" / "decompiled" / "slus" / "func_80010000.c",
+                                   "/* Hex-Rays */\nint func_80010000(void) { return 1; }\n")
+                .ok());
+
+    chaos::ChaosFunction adv_fn;
+    adv_fn.id = "ADV.BIN:0x8006737C";
+    adv_fn.module = "ADV.BIN";
+    adv_fn.name = "func_8006737C";
+    adv_fn.addr = 0x8006737CULL;
+    adv_fn.size = 0x38;
+
+    chaos::ChaosFunction slus_fn;
+    slus_fn.id = "SLUS_003.39:0x80010000";
+    slus_fn.module = "SLUS_003.39";
+    slus_fn.name = "func_80010000";
+    slus_fn.addr = 0x80010000ULL;
+    slus_fn.size = 0x20;
+
+    auto project = sample_project();
+    chaos::PromptOptions opts;
+    opts.local_repo = dir.path;
+
+    const auto adv_prompt = chaos::build_prompt(project, {chaos::FunctionPrompt{adv_fn, std::nullopt}}, opts);
+    CHECK(adv_prompt.find("DECOMPILER DRAFT") != std::string::npos);
+    CHECK(adv_prompt.find("void func_8006737C(void)") != std::string::npos);
+
+    const auto slus_prompt = chaos::build_prompt(project, {chaos::FunctionPrompt{slus_fn, std::nullopt}}, opts);
+    CHECK(slus_prompt.find("int func_80010000(void)") != std::string::npos);
+
+    chaos::clear_context_cache();
+    project.context_command = "echo CONTEXT {moduleShort} 0x{addrHexUpper} 0x{endHexUpper}";
+    const auto with_ctx = chaos::build_prompt(project, {chaos::FunctionPrompt{adv_fn, std::nullopt}}, opts);
+    CHECK(with_ctx.find("CONTEXT adv 0x8006737C 0x800673B4") != std::string::npos);
+
+    // Local lagoon.config.json overlays worktreeLinks, decompilerDir, prepareCommand, contextCommand.
+    std::filesystem::create_directories(dir.path / "tools");
+    REQUIRE(chaos::write_text_file(dir.path / "tools" / "lagoon.config.json",
+                                   "{\n"
+                                   "  \"worktreeLinks\": [\"asm\", \"disk\", \"psyq3.5\", \"build/ida\"],\n"
+                                   "  \"decompilerDir\": \"build/ida/decompiled\",\n"
+                                   "  \"prepareCommand\": \"echo PREP {moduleShort}\",\n"
+                                   "  \"contextCommand\": \"echo CTX {moduleShort}\"\n"
+                                   "}\n")
+                .ok());
+    const auto resolved = chaos::ProjectConfig::resolve_for_prompt(sample_project(), &dir.path);
+    REQUIRE(resolved.worktree_links.has_value());
+    CHECK(resolved.worktree_links->size() == 4);
+    CHECK(resolved.worktree_links->at(3) == "build/ida");
+    CHECK(resolved.decompiler_dir.value_or("") == "build/ida/decompiled");
+    CHECK(resolved.prepare_command.value_or("") == "echo PREP {moduleShort}");
+    CHECK(resolved.context_command.value_or("") == "echo CTX {moduleShort}");
+}

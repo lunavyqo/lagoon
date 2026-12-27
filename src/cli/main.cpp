@@ -71,7 +71,7 @@ std::optional<std::filesystem::path> existing_decompiler_dir() {
             return path;
         }
     }
-    for (const char* fallback : {"hexrays_out", "ghidra_out"}) {
+    for (const char* fallback : {"hexrays_out", "ghidra_out", "build/ida/decompiled"}) {
         const auto local = chaos::path_from_utf8(fallback);
         std::error_code error;
         if (std::filesystem::is_directory(local, error)) {
