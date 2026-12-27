@@ -83,14 +83,14 @@ std::string replace_all(std::string text, std::string_view key, std::string_view
     return text;
 }
 
-std::string expand_global(std::string text, const ProjectConfig& project, std::size_t count, const PromptOptions& options) {
+std::string expand_global(std::string text, const ProjectConfig& project, const PromptOptions& options) {
     const std::string project_name = project.name.empty() ? "decomp" : project.name;
     const std::string github_target = project.github.empty() ? std::string() : " to " + project.github;
     std::string setup;
     if (project.setup) {
         setup = replace_all(*project.setup, "{github}", project.github);
     }
-    const auto claims = join_strings(claims_block(project, count, options.claims_session ? &*options.claims_session : nullptr), "\n");
+    const auto claims = join_strings(claims_block(project, options.claims_session ? &*options.claims_session : nullptr), "\n");
     std::vector<std::pair<std::string, std::string>> map = {
         {"{project_name}", project_name},
         {"{github_target}", github_target},
@@ -103,7 +103,7 @@ std::string expand_global(std::string text, const ProjectConfig& project, std::s
         {"{github}", project.github},
         {"{setup}", setup},
         {"{rules}", project.rules.value_or("")},
-        {"{n}", std::to_string(count)},
+        {"{n}", "1"},
     };
     std::sort(map.begin(), map.end(), [](const auto& lhs, const auto& rhs) { return lhs.first.size() > rhs.first.size(); });
     for (const auto& item : map) {
@@ -508,19 +508,16 @@ std::string lagoon_scaffold_toml(std::string_view display_name) {
            "\"\"\"\n";
 }
 
-std::string render_user_template(const UserTemplateFile& file, const ProjectConfig& project, const std::vector<FunctionPrompt>& functions,
+std::string render_user_template(const UserTemplateFile& file, const ProjectConfig& project, const FunctionPrompt& function,
                                  const PromptOptions& options) {
     const ProjectConfig resolved = ProjectConfig::resolve_for_prompt(project, options.local_repo ? &*options.local_repo : nullptr);
-    const std::size_t count = functions.empty() ? 1 : functions.size();
     std::vector<std::string> parts;
     if (!trim_copy(file.header).empty()) {
-        parts.push_back(expand_global(file.header, resolved, count, options));
+        parts.push_back(expand_global(file.header, resolved, options));
     }
-    for (const auto& item : functions) {
-        parts.push_back(expand_function(file.function, resolved, item.function, item.detail ? &*item.detail : nullptr, options));
-    }
+    parts.push_back(expand_function(file.function, resolved, function.function, function.detail ? &*function.detail : nullptr, options));
     if (!trim_copy(file.footer).empty()) {
-        parts.push_back(expand_global(file.footer, resolved, count, options));
+        parts.push_back(expand_global(file.footer, resolved, options));
     }
     return append_quick_addition(join_strings(parts, "\n\n"), options);
 }
@@ -657,19 +654,19 @@ Result<std::filesystem::path> TemplateStore::create_from_builtin(std::string_vie
     return path;
 }
 
-Result<std::string> TemplateStore::render(std::string_view id, const ProjectConfig& project, const std::vector<FunctionPrompt>& functions,
+Result<std::string> TemplateStore::render(std::string_view id, const ProjectConfig& project, const FunctionPrompt& function,
                                           const PromptOptions& options) const {
     const auto* entry = get(id);
     if (entry == nullptr) {
         return Result<std::string>::failure("unknown template '" + std::string(id) + "'");
     }
     if (entry->builtin) {
-        return build_builtin_prompt(project, functions, options);
+        return build_builtin_prompt(project, function, options);
     }
     if (!entry->user) {
         return Result<std::string>::failure("template '" + std::string(id) + "' has no body");
     }
-    return render_user_template(*entry->user, project, functions, options);
+    return render_user_template(*entry->user, project, function, options);
 }
 
 }  // namespace chaos

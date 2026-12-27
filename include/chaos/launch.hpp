@@ -92,9 +92,10 @@ struct LaunchOptions {
     GrokLaunchMode grok_mode = GrokLaunchMode::Interactive;
     const std::string* handoff_tag = nullptr;
     std::optional<ProjectConfig> project;
-    std::vector<ChaosFunction> functions;
+    std::optional<ChaosFunction> function;
     std::optional<bool> disable_mcp;
     std::function<std::string(const std::filesystem::path& effective_cwd)> render_prompt;
+    bool dry_run = false;
 };
 
 [[nodiscard]] Result<LaunchReport> launch_agent_with_options(const LaunchOptions& options);

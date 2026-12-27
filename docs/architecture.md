@@ -114,8 +114,8 @@ flowchart LR
 | `prompt` | Built-in prompt bodies |
 | `templates` | User TOML templates + `config.toml` + provenance pickers |
 | `claims` | Optional lock list / try-lock session |
-| `launch` | Spawn coding agent in a new terminal |
-| `tui` | Screens, keys, batch, pickers |
+| `launch` | Spawn coding agent in a new terminal (`g` in the TUI, `lagoon launch` on the CLI) |
+| `tui` | Screens, keys, pickers |
 
 ---
 
@@ -126,7 +126,7 @@ stateDiagram-v2
   [*] --> Overview: lagoon
   Overview --> Priorities: 2
   Priorities --> Overview: 1
-  Overview --> Prompt: 3 batch not empty
+  Overview --> Prompt: 3 batch not empty or function selected
   Priorities --> Prompt: 3
   Prompt --> Claims: 4
   Claims --> Overview: 1
@@ -144,9 +144,9 @@ stateDiagram-v2
 **Daily loop (happy path):**
 
 ```text
-open the checkout → filter unmatched → b batch → Prompt
+open the checkout → filter unmatched → b one function per chat → Prompt
   → d/h drafts as needed
-  → c copy  or  g launch agent
+  → c copy  or  g launch every batch as its own chat
   → agent matches in local_repo
   → (optional) log MATCH_RESULT → jsonl
   → u update atlas when progress lands
@@ -207,7 +207,7 @@ grouped by **where they live** and **how often you touch them**.
 ```mermaid
 flowchart TB
   subgraph touch_often["Touch often session"]
-    BATCH["batch b"]
+    BATCH["batch b · one function per slot"]
     DRAFTS["drafts d / h"]
     MODEL["model m"]
     REASON["reasoning y"]
@@ -235,7 +235,7 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-  BATCH2["Mass batcher: slots of ≤16 · g launches each"] --> DET["Load details for each"]
+  BATCH2["Each batch slot: one function · g launches every slot"] --> DET["Load details"]
   DET --> DRAFT{"near-miss draft on?"}
   DET --> GH{"Ghidra on + file?"}
   DRAFT -->|yes| NM["NEAR-MISS block"]
@@ -296,7 +296,7 @@ checkout. There is no saved project list and no per-project tracking mode.
 | Area | Complexity | Value | Keep if… |
 |------|------------|-------|----------|
 | One atlas in the checkout | low | high | Always |
-| Overview + priorities + batch | medium | **core** | Always |
+| Overview + priorities + one-function batches | medium | **core** | Always |
 | Prompt templates | medium | high | Custom project rules |
 | Agent launch | medium | high | You use `g` daily |
 | Draft / Ghidra toggles | low–med | high for hard fns | You use scaffolds |
@@ -336,12 +336,13 @@ flowchart TD
 
 ```text
 LOAD        published lagoon-db.json from this checkout's repo + details
-BROWSE      Overview / Priorities → batch[b]
-PROMPT      template[t] drafts[d/h] provenance[m/y/w] copy[c] agent[g]
+BROWSE      Overview / Priorities → batch[b] one function per chat
+PROMPT      template[t] drafts[d/h] provenance[m/y/w] copy[c] agent[g] launches every batch
+CLI         list/show/modules --json · prompt --id · launch --id (repeatable, one chat each)
 WORK        agent in local_repo → verify
 LOG         MATCH_RESULT → jsonl
 PUBLISH     regen atlas → next load [u]
 ```
 
 Settings that are **setup once:** checkout, agent bins, default template.  
-Settings that are **per session / wave:** batch, drafts, model, reasoning, harness.
+Settings that are **per session / wave:** batch slots, drafts, model, reasoning, harness.

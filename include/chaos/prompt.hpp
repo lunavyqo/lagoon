@@ -12,8 +12,6 @@
 
 namespace chaos {
 
-inline constexpr std::size_t batch_max = 16;
-
 struct NearMissDraft {
     std::string text;
     std::optional<std::uint64_t> draft_div;
@@ -48,8 +46,8 @@ struct FunctionPrompt {
 void clear_context_cache();
 [[nodiscard]] std::optional<NearMissDraft> resolve_near_miss_draft(const ChaosFunction& function, const FunctionDetail* detail,
                                                                    const PromptOptions& options);
-[[nodiscard]] std::string build_prompt(const ProjectConfig& project, const std::vector<FunctionPrompt>& functions, const PromptOptions& options);
-[[nodiscard]] std::string build_builtin_prompt(const ProjectConfig& project, const std::vector<FunctionPrompt>& functions, const PromptOptions& options);
-[[nodiscard]] std::vector<std::string> claims_block(const ProjectConfig& project, std::size_t count, const ClaimsSession* session);
+[[nodiscard]] std::string build_prompt(const ProjectConfig& project, const FunctionPrompt& function, const PromptOptions& options);
+[[nodiscard]] std::string build_builtin_prompt(const ProjectConfig& project, const FunctionPrompt& function, const PromptOptions& options);
+[[nodiscard]] std::vector<std::string> claims_block(const ProjectConfig& project, const ClaimsSession* session);
 
 }  // namespace chaos

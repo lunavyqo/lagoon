@@ -121,12 +121,13 @@ grok_terminal = "auto"            # auto | terminal | iterm | linux | windows
 - Full match text is written to `~/.config/lagoon/last-agent-prompt.md` (and
   legacy `last-grok-prompt.md`). Agents get a short bootstrap pointing at that
   file so argv stays small.
-- **Mass batcher:** **`g`** opens one agent window per non-empty batch. Multi-batch
-  launches also write `last-agent-prompt-batchN.md` and
+- **One function per chat.** **`b`** queues the selected function as its own
+  batch. **`g`** opens one agent window per non-empty batch. Multi-batch
+  launches write `last-agent-prompt-batchN.md` and
   `last-agent-run-batchN.command` so concurrent windows do not overwrite each
   other; the untagged paths still point at the last handoff.
 - Launcher script: `~/.config/lagoon/last-agent-run.command` (macOS `open`).
-- Prompt is always copied to the clipboard as a fallback (active / first batch).
+- Prompt is always copied to the clipboard as a fallback (active batch).
 - In the picker, **`d`** saves `default_agent` for next **`g`**.
 
 ### New template flow
@@ -151,6 +152,9 @@ export VISUAL='code -w'   # VS Code, wait until closed
 ```bash
 lagoon prompt --id 'arm9:0x02000000' --repo https://github.com/you/decomp
 lagoon prompt --id '…' --template short
+lagoon launch --id 'arm9:0x02000000' --agent grok --mode run
+lagoon launch --id 'arm9:0x02000000' --id 'arm9:0x02000100' --dry-run --json
+lagoon launch --id 'arm9:0x02000000' --dry-run --json
 
 # Create + open in editor (same scaffold as TUI n)
 lagoon templates new my-style
@@ -173,7 +177,7 @@ Match {n} {project_name} function(s).
 Compiler: {compiler}
 """
 
-# Required. Emitted once per batched function.
+# Required. Emitted for the selected function.
 function = """
 ======================================================================
 FUNCTION: {name}   module: {module}   addr: 0x{addrHex}   size: {size}

@@ -3,7 +3,9 @@
 #include "chaos/clipboard.hpp"
 #include "chaos/generate.hpp"
 #include "chaos/http.hpp"
+#include "chaos/launch.hpp"
 #include "chaos/load.hpp"
+#include "chaos/modules.hpp"
 #include "chaos/prioritize.hpp"
 #include "chaos/prompt.hpp"
 #include "chaos/templates.hpp"
@@ -12,12 +14,15 @@
 
 #include <CLI/CLI.hpp>
 #include <fmt/core.h>
+#include <nlohmann/json.hpp>
 
 #include <filesystem>
 #include <iostream>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -81,16 +86,175 @@ std::optional<std::filesystem::path> existing_decompiler_dir() {
     return std::nullopt;
 }
 
-void print_fn_line(const chaos::ChaosFunction& function, const std::unordered_map<std::string, std::string>& locked) {
-    const char* flag = "U";
+const char* function_flag(const chaos::ChaosFunction& function, const std::unordered_map<std::string, std::string>& locked) {
     if (function.matched) {
-        flag = "M";
-    } else if (locked.find(function.id) != locked.end()) {
-        flag = "L";
-    } else if (function.div) {
-        flag = "N";
+        return "M";
     }
-    fmt::print("[{}] {:<40}  {:>10}  0x{:08x}  {:>6}B  {}\n", flag, function.name, function.module, function.addr, function.size, function.id);
+    if (locked.find(function.id) != locked.end()) {
+        return "L";
+    }
+    if (function.div) {
+        return "N";
+    }
+    return "U";
+}
+
+void print_fn_line(const chaos::ChaosFunction& function, const std::unordered_map<std::string, std::string>& locked) {
+    fmt::print("[{}] {:<40}  {:>10}  0x{:08x}  {:>6}B  {}\n", function_flag(function, locked), function.name, function.module, function.addr,
+               function.size, function.id);
+}
+
+nlohmann::json function_json(const chaos::ChaosFunction& function, const std::unordered_map<std::string, std::string>& locked) {
+    nlohmann::json row = {{"id", function.id},
+                          {"module", function.module},
+                          {"name", function.name},
+                          {"addr", function.addr},
+                          {"addrHex", chaos::format_hex_pad(function.addr, 8)},
+                          {"size", function.size},
+                          {"matched", function.matched},
+                          {"flag", function_flag(function, locked)}};
+    if (function.src_path) {
+        row["srcPath"] = *function.src_path;
+    }
+    if (function.author) {
+        row["author"] = *function.author;
+    }
+    if (function.div) {
+        row["div"] = *function.div;
+    }
+    if (function.sibling) {
+        row["sibling"] = *function.sibling;
+    }
+    if (function.sim) {
+        row["sim"] = *function.sim;
+    }
+    if (const auto found = locked.find(function.id); found != locked.end()) {
+        row["lockedBy"] = found->second;
+    }
+    return row;
+}
+
+bool module_matches(std::string_view module, std::string_view filter) {
+    if (filter.empty()) {
+        return true;
+    }
+    return chaos::ascii_lower(std::string(module)) == chaos::ascii_lower(std::string(filter)) ||
+           chaos::contains_ignore_ascii_case(module, chaos::ascii_lower(std::string(filter)));
+}
+
+bool query_matches(const chaos::ChaosFunction& function, std::string_view query) {
+    if (query.empty()) {
+        return true;
+    }
+    const std::string needle = chaos::ascii_lower(std::string(query));
+    return chaos::contains_ignore_ascii_case(function.name, needle) || chaos::contains_ignore_ascii_case(function.module, needle) ||
+           chaos::contains_ignore_ascii_case(function.id, needle);
+}
+
+std::vector<std::pair<std::string, chaos::ModuleAgg>> module_rows(const chaos::ChaosDb& db) {
+    std::unordered_map<std::string, chaos::ModuleAgg> aggs;
+    std::vector<std::string> names;
+    for (const auto& function : db.functions) {
+        auto& agg = aggs[function.module];
+        if (agg.total == 0) {
+            names.push_back(function.module);
+        }
+        ++agg.total;
+        agg.bytes += function.size;
+        if (function.matched) {
+            ++agg.matched;
+        }
+    }
+    std::vector<std::pair<std::string, chaos::ModuleAgg>> rows;
+    rows.reserve(names.size());
+    for (const auto& name : names) {
+        rows.emplace_back(name, aggs[name]);
+    }
+    chaos::sort_modules(names, rows, chaos::ModuleSort::Name);
+    std::vector<std::pair<std::string, chaos::ModuleAgg>> sorted;
+    sorted.reserve(names.size());
+    for (const auto& name : names) {
+        sorted.emplace_back(name, aggs[name]);
+    }
+    return sorted;
+}
+
+chaos::Result<chaos::FunctionPrompt> load_prompt_item(const chaos::HttpClient& client, const chaos::ChaosDb& db, const chaos::DataSource& source,
+                                                     const std::string& id) {
+    if (id.empty()) {
+        return chaos::Result<chaos::FunctionPrompt>::failure("pass --id");
+    }
+    const auto* function = db.find_by_id(id);
+    if (function == nullptr) {
+        return chaos::Result<chaos::FunctionPrompt>::failure("function id not found: " + id);
+    }
+    chaos::DetailCache cache(chaos::details_base_from_source(source));
+    chaos::FunctionPrompt item;
+    item.function = *function;
+    auto detail = cache.load_function(client, function->module, function->name);
+    if (detail && detail.value()) {
+        item.detail = std::move(*detail.value());
+    }
+    return item;
+}
+
+chaos::PromptOptions make_prompt_options(const std::optional<std::filesystem::path>& local_repo, bool no_drafts, bool no_decompiler,
+                                         const std::string& decompiler_dir, const std::string& append, const std::filesystem::path* context_cwd) {
+    chaos::PromptOptions opts;
+    opts.claims_session = chaos::ClaimsSession::from_env();
+    opts.include_near_miss_draft = !no_drafts;
+    opts.include_decompiler_draft = !no_decompiler;
+    if (!decompiler_dir.empty()) {
+        opts.decompiler_dir = chaos::path_from_utf8(decompiler_dir);
+    } else {
+        opts.decompiler_dir = existing_decompiler_dir();
+    }
+    opts.local_repo = local_repo;
+    if (context_cwd != nullptr) {
+        opts.context_cwd = *context_cwd;
+    }
+    if (!chaos::trim_copy(append).empty()) {
+        opts.quick_addition = chaos::trim_copy(append);
+    }
+    return opts;
+}
+
+const std::vector<std::string>* extra_args_for(const chaos::UserConfig& config, chaos::AgentKind kind) {
+    if (kind == chaos::AgentKind::Codex) {
+        return &config.codex_extra_args;
+    }
+    if (kind == chaos::AgentKind::Claude) {
+        return &config.claude_extra_args;
+    }
+    if (kind == chaos::AgentKind::Cursor) {
+        return &config.cursor_extra_args;
+    }
+    if (kind == chaos::AgentKind::OpenCode) {
+        return &config.opencode_extra_args;
+    }
+    if (kind == chaos::AgentKind::Antigravity) {
+        return &config.antigravity_extra_args;
+    }
+    return &config.grok_extra_args;
+}
+
+std::optional<std::string> bin_override_for(const chaos::UserConfig& config, chaos::AgentKind kind) {
+    if (kind == chaos::AgentKind::Codex) {
+        return config.codex_bin;
+    }
+    if (kind == chaos::AgentKind::Claude) {
+        return config.claude_bin;
+    }
+    if (kind == chaos::AgentKind::Cursor) {
+        return config.cursor_bin;
+    }
+    if (kind == chaos::AgentKind::OpenCode) {
+        return config.opencode_bin;
+    }
+    if (kind == chaos::AgentKind::Antigravity) {
+        return config.antigravity_bin;
+    }
+    return config.grok_bin;
 }
 
 struct AtlasArgs {
@@ -204,11 +368,34 @@ int main(int argc, char** argv) {
 
     auto* tui = app.add_subcommand("tui", "Open the interactive TUI (default)");
     auto* stats = app.add_subcommand("stats", "Print match stats");
+    bool stats_json = false;
+    stats->add_flag("--json", stats_json, "Print JSON");
+    auto* modules = app.add_subcommand("modules", "List modules");
+    std::string modules_sort;
+    bool modules_json = false;
+    modules->add_option("--sort", modules_sort, "name | open | open-asc | count | bytes")->default_val("name");
+    modules->add_flag("--json", modules_json, "Print JSON");
     auto* list = app.add_subcommand("list", "List functions");
     std::string priority;
+    std::string list_module;
+    std::string list_query;
+    std::string list_status = "unmatched";
     int limit = 25;
+    bool list_json = false;
     list->add_option("--priority", priority, "nearly | scaffolded | biggest | smallest");
-    list->add_option("--limit", limit, "Maximum rows")->default_val(25);
+    list->add_option("--module", list_module, "Filter by module name");
+    list->add_option("--query", list_query, "Filter by name, module, or id");
+    list->add_option("--status", list_status, "unmatched | matched | locked | all")->default_val("unmatched");
+    list->add_option("--limit", limit, "Maximum rows (0 = all)")->default_val(25);
+    list->add_flag("--json", list_json, "Print JSON");
+    auto* show = app.add_subcommand("show", "Show one function");
+    std::string show_id;
+    bool show_json = false;
+    show->add_option("--id", show_id, "Function id")->required();
+    show->add_flag("--json", show_json, "Print JSON");
+    auto* agents = app.add_subcommand("agents", "List launchable coding agents");
+    bool agents_json = false;
+    agents->add_flag("--json", agents_json, "Print JSON");
 
     auto* generate = app.add_subcommand("generate", "Build lagoon-db.json from functions.txt and data.txt");
     std::string generate_asm;
@@ -230,8 +417,8 @@ int main(int argc, char** argv) {
     generate->add_option("--rules", generate_rules, "project.rules");
     generate->add_option("--verify", generate_verify, "project.verifyCommand");
 
-    auto* prompt = app.add_subcommand("prompt", "Build a matching prompt for a function id");
-    std::string prompt_id;
+    auto* prompt = app.add_subcommand("prompt", "Build a matching prompt for one function id");
+    std::vector<std::string> prompt_ids;
     std::string template_id;
     std::string out_path;
     bool copy = false;
@@ -239,7 +426,7 @@ int main(int argc, char** argv) {
     bool no_decompiler = false;
     std::string decompiler_dir;
     std::string append;
-    prompt->add_option("--id", prompt_id, "Function id")->required();
+    prompt->add_option("--id", prompt_ids, "Function id")->required()->expected(1);
     prompt->add_option("--template", template_id, "Template id");
     prompt->add_option("--out", out_path, "Write prompt to a file");
     prompt->add_flag("--copy", copy, "Also copy to the clipboard");
@@ -247,6 +434,32 @@ int main(int argc, char** argv) {
     prompt->add_flag("--no-decompiler", no_decompiler, "Do not attach decompiler drafts");
     prompt->add_option("--decompiler-dir", decompiler_dir, "Directory of decompiler C dumps");
     prompt->add_option("-A,--append,--quick-addition", append, "Append free text to the prompt");
+
+    auto* launch = app.add_subcommand("launch", "Slice, prompt, and launch a coding agent");
+    std::vector<std::string> launch_ids;
+    std::string launch_agent_name;
+    std::string launch_mode;
+    std::string launch_terminal;
+    std::string launch_template;
+    std::string launch_tag;
+    std::string launch_decompiler_dir;
+    std::string launch_append;
+    bool launch_json = false;
+    bool launch_dry_run = false;
+    bool launch_no_drafts = false;
+    bool launch_no_decompiler = false;
+    launch->add_option("--id", launch_ids, "Function id (repeatable; each id is its own chat)")->required();
+    launch->add_option("--agent", launch_agent_name, "grok | codex | claude | cursor | opencode | antigravity");
+    launch->add_option("--mode", launch_mode, "interactive | run");
+    launch->add_option("--terminal", launch_terminal, "auto | windows | linux | terminal | iterm");
+    launch->add_option("--template", launch_template, "Template id");
+    launch->add_option("--tag", launch_tag, "Handoff/worktree tag");
+    launch->add_flag("--dry-run", launch_dry_run, "Prepare worktree, slice, and write the prompt without spawning");
+    launch->add_flag("--json", launch_json, "Print JSON");
+    launch->add_flag("--no-drafts", launch_no_drafts, "Do not attach near-miss drafts");
+    launch->add_flag("--no-decompiler", launch_no_decompiler, "Do not attach decompiler drafts");
+    launch->add_option("--decompiler-dir", launch_decompiler_dir, "Directory of decompiler C dumps");
+    launch->add_option("-A,--append,--quick-addition", launch_append, "Append free text to the prompt");
 
     auto* templates = app.add_subcommand("templates", "List and manage prompt templates");
     auto* templates_list = templates->add_subcommand("list", "List templates");
@@ -269,7 +482,9 @@ int main(int argc, char** argv) {
     auto* claims = app.add_subcommand("claims", "Talk to the project claims coordinator");
     auto* claims_list = claims->add_subcommand("list", "List active locks");
     std::string list_api;
+    bool claims_json = false;
     claims_list->add_option("--api", list_api, "Override claimsApi");
+    claims_list->add_flag("--json", claims_json, "Print JSON");
     auto* claims_instructions = claims->add_subcommand("instructions", "Print coordinator instructions");
     std::string instructions_api;
     claims_instructions->add_option("--api", instructions_api, "Override claimsApi");
@@ -330,7 +545,8 @@ int main(int argc, char** argv) {
         const auto client = std::move(http.value());
         const auto atlas = resolve_atlas(input, repo, branch);
         const bool opening_tui = tui->parsed() || app.get_subcommands([](const CLI::App* sub) { return sub->parsed(); }).empty();
-        if (atlas_missing(atlas) && (opening_tui || stats->parsed() || list->parsed() || prompt->parsed())) {
+        if (atlas_missing(atlas) && (opening_tui || stats->parsed() || modules->parsed() || list->parsed() || show->parsed() || prompt->parsed() ||
+                                     launch->parsed())) {
             return fail(chaos::missing_atlas_message);
         }
         if (generate->parsed()) {
@@ -387,6 +603,28 @@ int main(int argc, char** argv) {
                 return fail(loaded.message());
             }
             const auto& db = loaded.value().first;
+            std::uint64_t data_bytes = 0;
+            for (const auto& symbol : db.data) {
+                data_bytes += symbol.size;
+            }
+            if (stats_json) {
+                nlohmann::json out = {{"source", loaded.value().second.display()},
+                                      {"project", db.project_name()},
+                                      {"generatedAt", db.generated_at},
+                                      {"matchedFunctions", db.stats.matched_functions},
+                                      {"totalFunctions", db.stats.total_functions},
+                                      {"matchedBytes", db.stats.matched_bytes},
+                                      {"totalBytes", db.stats.total_bytes},
+                                      {"modules", db.stats.module_count},
+                                      {"functions", db.functions.size()},
+                                      {"data", db.data.size()},
+                                      {"dataBytes", data_bytes}};
+                if (db.project && db.project->claims_api) {
+                    out["claimsApi"] = *db.project->claims_api;
+                }
+                fmt::print("{}\n", out.dump(2));
+                return 0;
+            }
             fmt::print("source:          {}\n", loaded.value().second.display());
             fmt::print("project:         {}\n", db.project_name());
             fmt::print("generatedAt:     {}\n", db.generated_at);
@@ -395,16 +633,74 @@ int main(int argc, char** argv) {
             fmt::print("bytes:           {} / {} ({}%)\n", db.stats.matched_bytes, db.stats.total_bytes,
                        chaos::format_pct(db.stats.matched_bytes, db.stats.total_bytes));
             fmt::print("modules:         {}\n", db.stats.module_count);
-            std::uint64_t data_bytes = 0;
-            for (const auto& symbol : db.data) {
-                data_bytes += symbol.size;
-            }
             fmt::print("functions array: {}\n", db.functions.size());
             fmt::print("data:            {} ({} bytes)\n", db.data.size(), data_bytes);
             if (db.project && db.project->claims_api) {
                 fmt::print("claimsApi:       {}\n", *db.project->claims_api);
             } else {
                 fmt::print("claimsApi:       (none)\n");
+            }
+            return 0;
+        }
+        if (modules->parsed()) {
+            auto loaded = load_db(client, atlas);
+            if (!loaded) {
+                return fail(loaded.message());
+            }
+            auto rows = module_rows(loaded.value().first);
+            const std::string sort = chaos::ascii_lower(modules_sort);
+            chaos::ModuleSort mode = chaos::ModuleSort::Name;
+            if (sort == "open" || sort == "unmatched") {
+                mode = chaos::ModuleSort::OpenDesc;
+            } else if (sort == "open-asc") {
+                mode = chaos::ModuleSort::OpenAsc;
+            } else if (sort == "count") {
+                mode = chaos::ModuleSort::Count;
+            } else if (sort == "bytes") {
+                mode = chaos::ModuleSort::Bytes;
+            } else if (sort != "name") {
+                return fail("unknown module sort: " + modules_sort);
+            }
+            std::vector<std::string> names;
+            names.reserve(rows.size());
+            for (const auto& row : rows) {
+                names.push_back(row.first);
+            }
+            chaos::sort_modules(names, rows, mode);
+            std::unordered_map<std::string, chaos::ModuleAgg> by_name;
+            for (const auto& row : rows) {
+                by_name.emplace(row.first, row.second);
+            }
+            if (modules_json) {
+                nlohmann::json out = nlohmann::json::array();
+                for (const auto& name : names) {
+                    const auto& agg = by_name[name];
+                    out.push_back({{"module", name},
+                                   {"matched", agg.matched},
+                                   {"total", agg.total},
+                                   {"open", agg.open()},
+                                   {"bytes", agg.bytes}});
+                }
+                fmt::print("{}\n", out.dump(2));
+                return 0;
+            }
+            for (const auto& name : names) {
+                const auto& agg = by_name[name];
+                fmt::print("{:<16}  {:>5} / {:<5}  open {:>5}  {:>8}B\n", name, agg.matched, agg.total, agg.open(), agg.bytes);
+            }
+            return 0;
+        }
+        if (agents->parsed()) {
+            if (agents_json) {
+                nlohmann::json out = nlohmann::json::array();
+                for (const auto kind : chaos::agent_kinds) {
+                    out.push_back({{"id", chaos::agent_id(kind)}, {"label", chaos::agent_label(kind)}, {"bin", chaos::agent_short_bin(kind)}});
+                }
+                fmt::print("{}\n", out.dump(2));
+                return 0;
+            }
+            for (const auto kind : chaos::agent_kinds) {
+                fmt::print("{:<12}  {:<14}  {}\n", chaos::agent_id(kind), chaos::agent_label(kind), chaos::agent_short_bin(kind));
             }
             return 0;
         }
@@ -424,6 +720,10 @@ int main(int argc, char** argv) {
                 claim_rows = std::move(claims_loaded.value().first);
             }
             const auto locked = chaos::merge_locked_map(db.functions, claim_rows);
+            const std::string status = chaos::ascii_lower(list_status);
+            if (status != "unmatched" && status != "matched" && status != "locked" && status != "all") {
+                return fail("unknown --status: " + list_status);
+            }
             const std::string mode = chaos::ascii_lower(priority);
             std::vector<const chaos::ChaosFunction*> rows;
             if (!mode.empty()) {
@@ -434,18 +734,97 @@ int main(int argc, char** argv) {
                 rows = chaos::priority_rows(db.functions, locked, *parsed);
             } else {
                 for (const auto& function : db.functions) {
-                    if (!function.matched) {
-                        rows.push_back(&function);
-                    }
+                    rows.push_back(&function);
                 }
             }
-            int shown = 0;
+            std::vector<const chaos::ChaosFunction*> filtered;
             for (const auto* function : rows) {
-                if (shown >= limit) {
+                if (!module_matches(function->module, list_module) || !query_matches(*function, list_query)) {
+                    continue;
+                }
+                if (status == "unmatched" && function->matched) {
+                    continue;
+                }
+                if (status == "matched" && !function->matched) {
+                    continue;
+                }
+                if (status == "locked" && locked.find(function->id) == locked.end()) {
+                    continue;
+                }
+                filtered.push_back(function);
+            }
+            nlohmann::json json_rows = nlohmann::json::array();
+            int shown = 0;
+            for (const auto* function : filtered) {
+                if (limit > 0 && shown >= limit) {
                     break;
                 }
-                print_fn_line(*function, locked);
+                if (list_json) {
+                    json_rows.push_back(function_json(*function, locked));
+                } else {
+                    print_fn_line(*function, locked);
+                }
                 ++shown;
+            }
+            if (list_json) {
+                fmt::print("{}\n", json_rows.dump(2));
+            }
+            return 0;
+        }
+        if (show->parsed()) {
+            auto loaded = load_db(client, atlas);
+            if (!loaded) {
+                return fail(loaded.message());
+            }
+            const auto& db = loaded.value().first;
+            const auto* function = db.find_by_id(show_id);
+            if (function == nullptr) {
+                return fail("function id not found: " + show_id);
+            }
+            const std::string* api = db.project && db.project->claims_api ? &*db.project->claims_api : nullptr;
+            std::vector<chaos::Claim> claim_rows;
+            auto claims_loaded = chaos::load_claims(client, api);
+            if (claims_loaded) {
+                claim_rows = std::move(claims_loaded.value().first);
+            }
+            const auto locked = chaos::merge_locked_map(db.functions, claim_rows);
+            chaos::DetailCache cache(chaos::details_base_from_source(loaded.value().second));
+            auto detail = cache.load_function(client, function->module, function->name);
+            if (show_json) {
+                nlohmann::json out = function_json(*function, locked);
+                if (detail && detail.value()) {
+                    const auto& info = *detail.value();
+                    if (info.callees) {
+                        out["callees"] = *info.callees;
+                    }
+                    if (info.called_by) {
+                        out["calledBy"] = *info.called_by;
+                    }
+                    if (info.src_path) {
+                        out["detailSrcPath"] = *info.src_path;
+                    }
+                    if (info.disasm) {
+                        out["disasm"] = *info.disasm;
+                    }
+                    if (info.draft) {
+                        out["draft"] = *info.draft;
+                    }
+                }
+                fmt::print("{}\n", out.dump(2));
+                return 0;
+            }
+            print_fn_line(*function, locked);
+            if (function->src_path) {
+                fmt::print("src:     {}\n", *function->src_path);
+            }
+            if (detail && detail.value()) {
+                const auto& info = *detail.value();
+                if (info.callees && !info.callees->empty()) {
+                    fmt::print("callees: {}\n", chaos::join_strings(*info.callees, ", "));
+                }
+                if (info.called_by && !info.called_by->empty()) {
+                    fmt::print("called:  {}\n", chaos::join_strings(*info.called_by, ", "));
+                }
             }
             return 0;
         }
@@ -455,33 +834,18 @@ int main(int argc, char** argv) {
                 return fail(loaded.message());
             }
             const auto& db = loaded.value().first;
-            const auto* function = db.find_by_id(prompt_id);
-            if (function == nullptr) {
-                return fail("function id not found: " + prompt_id);
+            if (prompt_ids.size() != 1) {
+                return fail("pass exactly one --id");
             }
-            chaos::DetailCache cache(chaos::details_base_from_source(loaded.value().second));
-            chaos::FunctionPrompt item;
-            item.function = *function;
-            auto detail = cache.load_function(client, function->module, function->name);
-            if (detail && detail.value()) {
-                item.detail = std::move(*detail.value());
+            auto item = load_prompt_item(client, db, loaded.value().second, prompt_ids.front());
+            if (!item) {
+                return fail(item.message());
             }
             auto store = chaos::TemplateStore::load();
             const std::string id = template_id.empty() ? store.default_id() : template_id;
-            chaos::PromptOptions opts;
-            opts.claims_session = chaos::ClaimsSession::from_env();
-            opts.include_near_miss_draft = !no_drafts;
-            opts.include_decompiler_draft = !no_decompiler;
-            if (!decompiler_dir.empty()) {
-                opts.decompiler_dir = chaos::path_from_utf8(decompiler_dir);
-            } else {
-                opts.decompiler_dir = existing_decompiler_dir();
-            }
-            opts.local_repo = local_checkout(atlas);
-            if (!chaos::trim_copy(append).empty()) {
-                opts.quick_addition = chaos::trim_copy(append);
-            }
-            auto text = store.render(id, db.project.value_or(chaos::ProjectConfig{}), {item}, opts);
+            const auto local = local_checkout(atlas);
+            auto opts = make_prompt_options(local, no_drafts, no_decompiler, decompiler_dir, append, local ? &*local : nullptr);
+            auto text = store.render(id, db.project.value_or(chaos::ProjectConfig{}), item.value(), opts);
             if (!text) {
                 return fail(text.message());
             }
@@ -500,6 +864,130 @@ int main(int argc, char** argv) {
                     return fail(copied.message());
                 }
                 fmt::print(stderr, "copied to clipboard\n");
+            }
+            return 0;
+        }
+        if (launch->parsed()) {
+            auto loaded = load_db(client, atlas);
+            if (!loaded) {
+                return fail(loaded.message());
+            }
+            const auto& db = loaded.value().first;
+            if (launch_ids.empty()) {
+                return fail("pass at least one --id");
+            }
+            auto store = chaos::TemplateStore::load();
+            chaos::AgentKind kind = chaos::AgentKind::Grok;
+            const std::string agent_name = launch_agent_name.empty() ? store.config.default_agent.value_or("grok") : launch_agent_name;
+            auto parsed_agent = chaos::parse_agent_kind(agent_name);
+            if (!parsed_agent) {
+                return fail("unknown agent: " + agent_name);
+            }
+            kind = *parsed_agent;
+            chaos::GrokLaunchMode mode = chaos::GrokLaunchMode::Interactive;
+            const std::string mode_text = launch_mode.empty() ? store.config.grok_mode.value_or("interactive") : launch_mode;
+            auto parsed_mode = chaos::parse_grok_launch_mode(mode_text);
+            if (!parsed_mode) {
+                return fail("unknown --mode: " + mode_text);
+            }
+            mode = *parsed_mode;
+            chaos::TerminalHost host = chaos::TerminalHost::Auto;
+            const std::string terminal_text = launch_terminal.empty() ? store.config.grok_terminal.value_or("auto") : launch_terminal;
+            auto parsed_terminal = chaos::parse_terminal_host(terminal_text);
+            if (!parsed_terminal) {
+                return fail("unknown --terminal: " + terminal_text);
+            }
+            host = *parsed_terminal;
+            const auto local = local_checkout(atlas);
+            const std::string* profile_repo = nullptr;
+            std::string local_text;
+            if (local) {
+                local_text = chaos::path_to_utf8(*local);
+                profile_repo = &local_text;
+            }
+            const std::string* config_repo = store.config.grok_default_repo ? &*store.config.grok_default_repo : nullptr;
+            const std::string* load_input = atlas.input.empty() ? nullptr : &atlas.input;
+            const auto cwd = chaos::resolve_repo_cwd(profile_repo, config_repo, load_input, nullptr);
+            const std::string template_name = launch_template.empty() ? store.default_id() : launch_template;
+            auto stored_bin = bin_override_for(store.config, kind);
+            const std::string* override_bin = stored_bin && !stored_bin->empty() ? &*stored_bin : nullptr;
+            const bool multi = launch_ids.size() > 1;
+            nlohmann::json reports = nlohmann::json::array();
+            for (std::size_t index = 0; index < launch_ids.size(); ++index) {
+                auto item = load_prompt_item(client, db, loaded.value().second, launch_ids[index]);
+                if (!item) {
+                    return fail(item.message());
+                }
+                std::string tag = launch_tag;
+                if (multi) {
+                    tag = launch_tag.empty() ? "batch" + std::to_string(index + 1) : launch_tag + "-" + std::to_string(index + 1);
+                }
+                chaos::LaunchOptions launch_opts;
+                launch_opts.agent = kind;
+                launch_opts.bin_override = override_bin;
+                launch_opts.repo_cwd = cwd;
+                launch_opts.extra_args = *extra_args_for(store.config, kind);
+                launch_opts.terminal = host;
+                launch_opts.grok_mode = mode;
+                launch_opts.handoff_tag = tag.empty() ? nullptr : &tag;
+                launch_opts.project = db.project.value_or(chaos::ProjectConfig{});
+                launch_opts.function = item.value().function;
+                launch_opts.disable_mcp = store.config.disable_mcp;
+                launch_opts.dry_run = launch_dry_run;
+                std::string last_rendered;
+                launch_opts.render_prompt = [&](const std::filesystem::path& effective_cwd) {
+                    auto opts = make_prompt_options(local, launch_no_drafts, launch_no_decompiler, launch_decompiler_dir, launch_append, &effective_cwd);
+                    auto text = store.render(template_name, db.project.value_or(chaos::ProjectConfig{}), item.value(), opts);
+                    last_rendered = text ? text.value() : std::string{};
+                    return last_rendered;
+                };
+                if (!cwd) {
+                    auto opts = make_prompt_options(local, launch_no_drafts, launch_no_decompiler, launch_decompiler_dir, launch_append, nullptr);
+                    auto text = store.render(template_name, db.project.value_or(chaos::ProjectConfig{}), item.value(), opts);
+                    if (!text) {
+                        return fail(text.message());
+                    }
+                    last_rendered = text.value();
+                    launch_opts.prompt = last_rendered;
+                    launch_opts.render_prompt = nullptr;
+                }
+                auto report = chaos::launch_agent_with_options(launch_opts);
+                if (!report) {
+                    return fail(report.message());
+                }
+                nlohmann::json out = {{"agent", chaos::agent_id(report.value().agent)},
+                                      {"mode", chaos::grok_launch_mode_str(report.value().grok_mode)},
+                                      {"promptPath", chaos::path_to_utf8(report.value().prompt_path)},
+                                      {"terminal", report.value().terminal},
+                                      {"dryRun", launch_dry_run},
+                                      {"id", launch_ids[index]}};
+                if (report.value().repo_cwd) {
+                    out["cwd"] = chaos::path_to_utf8(*report.value().repo_cwd);
+                }
+                if (!report.value().bin.empty()) {
+                    out["bin"] = chaos::path_to_utf8(report.value().bin);
+                }
+                reports.push_back(std::move(out));
+                if (!launch_json) {
+                    fmt::print("agent:   {}\n", chaos::agent_label(report.value().agent));
+                    fmt::print("mode:    {}\n", chaos::grok_launch_mode_str(report.value().grok_mode));
+                    fmt::print("id:      {}\n", launch_ids[index]);
+                    fmt::print("prompt:  {}\n", chaos::path_to_utf8(report.value().prompt_path));
+                    if (report.value().repo_cwd) {
+                        fmt::print("cwd:     {}\n", chaos::path_to_utf8(*report.value().repo_cwd));
+                    }
+                    fmt::print("host:    {}\n", report.value().terminal);
+                    if (index + 1 < launch_ids.size()) {
+                        fmt::print("\n");
+                    }
+                }
+            }
+            if (launch_json) {
+                if (multi) {
+                    fmt::print("{}\n", reports.dump(2));
+                } else {
+                    fmt::print("{}\n", reports.front().dump(2));
+                }
             }
             return 0;
         }
@@ -582,6 +1070,24 @@ int main(int argc, char** argv) {
                 auto listed = chaos::load_claims(client, api.empty() ? nullptr : &api);
                 if (!listed) {
                     return fail(listed.message());
+                }
+                if (claims_json) {
+                    nlohmann::json out = {{"live", listed.value().second}, {"claims", nlohmann::json::array()}};
+                    if (!api.empty()) {
+                        out["claimsApi"] = api;
+                    }
+                    for (const auto& claim : listed.value().first) {
+                        nlohmann::json row = {{"module", claim.module}, {"start", claim.start}, {"end", claim.end}};
+                        if (claim.handle) {
+                            row["handle"] = *claim.handle;
+                        }
+                        if (claim.id) {
+                            row["id"] = *claim.id;
+                        }
+                        out["claims"].push_back(std::move(row));
+                    }
+                    fmt::print("{}\n", out.dump(2));
+                    return 0;
                 }
                 fmt::print("source: {} · {} claim(s)\n", listed.value().second ? "live" : "unavailable", listed.value().first.size());
                 if (!api.empty()) {

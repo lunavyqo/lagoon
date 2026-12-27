@@ -81,9 +81,9 @@ std::string head_text(std::string_view text) {
 
 }  // namespace
 
-std::string prompt_header(const ProjectConfig& project, std::size_t count, const PromptOptions& options);
+std::string prompt_header(const ProjectConfig& project, const PromptOptions& options);
 std::string prompt_section(const ProjectConfig& project, const ChaosFunction& function, const FunctionDetail* detail, const PromptOptions& options);
-std::string prompt_footer(const ProjectConfig& project, std::size_t count, const PromptOptions& options);
+std::string prompt_footer(const ProjectConfig& project, const PromptOptions& options);
 
 std::string append_quick_addition(std::string body, const PromptOptions& options) {
     if (!options.quick_addition) {
@@ -236,21 +236,18 @@ std::optional<NearMissDraft> resolve_near_miss_draft(const ChaosFunction& functi
     return std::nullopt;
 }
 
-std::string build_builtin_prompt(const ProjectConfig& project_in, const std::vector<FunctionPrompt>& functions, const PromptOptions& options) {
+std::string build_builtin_prompt(const ProjectConfig& project_in, const FunctionPrompt& function, const PromptOptions& options) {
     const ProjectConfig project =
         ProjectConfig::resolve_for_prompt(project_in, options.local_repo ? &*options.local_repo : nullptr);
-    const std::size_t count = functions.empty() ? 1 : functions.size();
     std::vector<std::string> parts;
-    parts.push_back(prompt_header(project, count, options));
-    for (const auto& item : functions) {
-        parts.push_back(prompt_section(project, item.function, item.detail ? &*item.detail : nullptr, options));
-    }
-    parts.push_back(prompt_footer(project, count, options));
+    parts.push_back(prompt_header(project, options));
+    parts.push_back(prompt_section(project, function.function, function.detail ? &*function.detail : nullptr, options));
+    parts.push_back(prompt_footer(project, options));
     return append_quick_addition(join_strings(parts, "\n\n"), options);
 }
 
-std::string build_prompt(const ProjectConfig& project, const std::vector<FunctionPrompt>& functions, const PromptOptions& options) {
-    return build_builtin_prompt(project, functions, options);
+std::string build_prompt(const ProjectConfig& project, const FunctionPrompt& function, const PromptOptions& options) {
+    return build_builtin_prompt(project, function, options);
 }
 
 }  // namespace chaos

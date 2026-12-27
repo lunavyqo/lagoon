@@ -1,7 +1,5 @@
 #pragma once
 
-#include "chaos/prompt.hpp"
-
 #include <algorithm>
 #include <cstddef>
 #include <filesystem>
@@ -11,6 +9,8 @@
 #include <vector>
 
 namespace chaos {
+
+inline constexpr std::size_t batch_max = 1;
 
 struct BatchSlots {
     std::vector<std::vector<std::string>> slots = std::vector<std::vector<std::string>>(1);
@@ -61,7 +61,7 @@ struct BatchSlots {
         return std::nullopt;
     }
 
-    // Returns {added, 1-based batch number}.
+    // Returns {added, 1-based batch number}. Each slot holds one function.
     std::pair<bool, std::size_t> toggle(const std::string& id, std::size_t max_per_slot = batch_max) {
         ensure_valid();
         for (std::size_t batch = 0; batch < slots.size(); ++batch) {

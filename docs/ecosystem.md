@@ -67,7 +67,7 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-  MAIN["src/cli/main.cpp<br/>CLI: tui · generate · stats · list · prompt · templates · claims"]
+  MAIN["src/cli/main.cpp<br/>CLI: tui · generate · stats · modules · list · show · agents · prompt · launch · templates · claims"]
   TUI["tui.cpp<br/>Overview · Priorities · Prompt · Claims"]
   LOAD["load.cpp<br/>atlas + detail chunks + prewarm"]
   DISC["discover.cpp<br/>GitHub path probes"]
@@ -122,8 +122,8 @@ flowchart TB
 
 | Screen | State changers |
 |--------|----------------|
-| Overview | nav, filter `m`, sort `s`, search `/`, batch `b`, mass-batcher `,`/`.` |
-| Priorities | mode `n`, batch, jump, mass-batcher |
+| Overview | nav, filter `m`, sort `s`, search `/`, batch `b`, slots `,`/`.` |
+| Priorities | mode `n`, batch, jump, slots |
 | Prompt | template `t`/`n`/`e`, drafts `d`/`h`, model `m`, reasoning `y`, harness `w`, copy `c`, agent `g` |
 | Claims | refresh `r` |
 | Global | pages 1–4, update atlas `u`, help `?` |
@@ -391,7 +391,7 @@ sequenceDiagram
   participant Bank as bank optional
   participant Atlas as atlas generator
 
-  You->>Lagoon: load project · batch · Prompt
+  You->>Lagoon: load project · select function · Prompt
   Lagoon->>Lagoon: drafts · provenance pickers if experimental
   Lagoon->>Agent: copy or g launch
   Agent->>Agent: edit src or draft

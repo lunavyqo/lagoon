@@ -252,7 +252,7 @@ TEST_CASE("templates") {
     chaos::FunctionDetail detail;
     detail.draft = "/* GHIDRA SCAFFOLD */\nint foo(void) { return 0; }\n";
     chaos::FunctionPrompt item{function, detail};
-    const auto text = chaos::render_user_template(file, project, {item}, {});
+    const auto text = chaos::render_user_template(file, project, item, {});
     CHECK(text.find("H 1 demo") != std::string::npos);
     CHECK(text.find("F foo 0x100") != std::string::npos);
     CHECK(text.find("VERIFY:\n  verify foo 0x100") != std::string::npos);
@@ -367,71 +367,44 @@ TEST_CASE("function detail parses decompiled source fields") {
     CHECK(array_source.value().source == std::optional<std::string>("int f(void) {\n\n    return 0;\n}"));
 }
 
-TEST_CASE("batch slots overflow past 16 and switch without going out of bounds") {
+TEST_CASE("each batch slot holds one function and extra adds open the next slot") {
     chaos::BatchSlots batches;
     CHECK(batches.slot_count() == 1);
     CHECK(batches.active == 0);
 
-    // Fill slot 1 to batch_max (16), then add items 17..33 across slots 2 and 3.
-    for (std::size_t i = 0; i < 33; ++i) {
+    for (std::size_t i = 0; i < 3; ++i) {
         const auto [added, slot_number] = batches.toggle("mod:0x" + std::to_string(i));
         CHECK(added);
-        CHECK(slot_number == (i / chaos::batch_max) + 1);
-        CHECK(batches.active < batches.slot_count());
+        CHECK(slot_number == i + 1);
+        CHECK(batches.slots[i].size() == 1);
+        CHECK(batches.slots[i].front() == "mod:0x" + std::to_string(i));
     }
     CHECK(batches.slot_count() == 3);
-    CHECK(batches.slots[0].size() == chaos::batch_max);
-    CHECK(batches.slots[1].size() == chaos::batch_max);
-    CHECK(batches.slots[2].size() == 1);
-    CHECK(batches.total_items() == 33);
-    CHECK(batches.find("mod:0x16") == std::optional<std::pair<std::size_t, std::size_t>>({2, 1}));
-    CHECK(batches.find("mod:0x32") == std::optional<std::pair<std::size_t, std::size_t>>({3, 1}));
+    CHECK(batches.total_items() == 3);
+    CHECK(batches.find("mod:0x1") == std::optional<std::pair<std::size_t, std::size_t>>({2, 1}));
 
-    // Toggling an item that lives in another slot removes it without duplicating.
     const auto [removed, removed_slot] = batches.toggle("mod:0x0");
     CHECK_FALSE(removed);
     CHECK(removed_slot == 1);
-    CHECK(batches.slots[0].size() == chaos::batch_max - 1);
-    CHECK(batches.total_items() == 32);
+    CHECK(batches.slots[0].empty());
+    CHECK(batches.total_items() == 2);
 
-    // Switching slots wraps cleanly and opening a new empty slot stays in bounds.
     CHECK(batches.prev() == 2);
-    CHECK(batches.prev() == 1);
-    CHECK(batches.prev() == 3);
-    CHECK(batches.next() == 1);
-    CHECK(batches.open_new() == 2);
+    CHECK(batches.next() == 3);
+    CHECK(batches.open_new() == 4);
     CHECK(batches.slot_count() == 4);
-    CHECK(batches.active == 1);
     CHECK(batches.current().empty());
 
-    const auto [added_new, added_slot] = batches.toggle("mod:0xnew");
-    CHECK(added_new);
-    CHECK(added_slot == 2);
-    CHECK(batches.current().size() == 1);
+    const auto non_empty = batches.non_empty_indices();
+    REQUIRE(non_empty.size() == 2);
+    CHECK(non_empty[0] == 1);
+    CHECK(non_empty[1] == 2);
 
     batches.clear_all();
     CHECK(batches.slot_count() == 1);
     CHECK(batches.active == 0);
     CHECK(batches.total_items() == 0);
     CHECK(batches.non_empty_indices().empty());
-}
-
-TEST_CASE("batch slots non_empty_indices skips empty slots in order") {
-    chaos::BatchSlots batches;
-    CHECK(batches.non_empty_indices().empty());
-
-    batches.toggle("mod:0x1");
-    batches.open_new();  // slot 2 left empty
-    batches.open_new();  // slot 3
-    batches.toggle("mod:0x2");
-    batches.open_new();  // slot 4
-    batches.toggle("mod:0x3");
-
-    const auto non_empty = batches.non_empty_indices();
-    REQUIRE(non_empty.size() == 3);
-    CHECK(non_empty[0] == 0);
-    CHECK(non_empty[1] == 2);
-    CHECK(non_empty[2] == 3);
 }
 
 TEST_CASE("repo atlas resolution prefers remote config and git remotes over local lagoon-db") {

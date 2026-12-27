@@ -107,7 +107,7 @@ else()
 endif()
 
 add_executable(lagoon src/cli/main.cpp)
-target_link_libraries(lagoon PRIVATE chaos_core CLI11::CLI11 fmt::fmt chaos_warnings)
+target_link_libraries(lagoon PRIVATE chaos_core CLI11::CLI11 fmt::fmt nlohmann_json::nlohmann_json chaos_warnings)
 if(WIN32)
     target_link_options(lagoon PRIVATE -static)
 endif()
@@ -117,9 +117,12 @@ if(BUILD_TESTING)
         tests/test_main.cpp
         tests/test_core.cpp
         tests/test_prompt.cpp
-        tests/test_launch.cpp)
+        tests/test_launch.cpp
+        tests/test_cli.cpp)
     target_include_directories(chaos_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
     target_link_libraries(chaos_tests PRIVATE chaos_core doctest::doctest nlohmann_json::nlohmann_json chaos_warnings)
+    target_compile_definitions(chaos_tests PRIVATE LAGOON_TEST_BIN="$<TARGET_FILE:lagoon>" LAGOON_TEST_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/chaos-db.json")
+    add_dependencies(chaos_tests lagoon)
     include("${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake")
     doctest_discover_tests(chaos_tests)
 endif()

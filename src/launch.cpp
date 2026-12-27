@@ -187,7 +187,7 @@ void symlink_shared_path(const std::filesystem::path& primary, const std::filesy
             std::string src_win = path_to_utf8(src);
             std::replace(dst_win.begin(), dst_win.end(), '/', '\\');
             std::replace(src_win.begin(), src_win.end(), '/', '\\');
-            (void)run_shell_command("mklink /J \"" + dst_win + "\" \"" + src_win + "\"", nullptr, true);
+            (void)run_shell_command("mklink /J \"" + dst_win + "\" \"" + src_win + "\"", nullptr, false);
         }
 #else
         (void)error;
@@ -1145,9 +1145,15 @@ Result<LaunchReport> launch_agent_with_options(const LaunchOptions& options) {
     if (!options.render_prompt && trim_copy(options.prompt).empty()) {
         return Result<LaunchReport>::failure("prompt is empty");
     }
-    auto bin = find_agent_bin(options.agent, options.bin_override);
-    if (!bin) {
-        return Result<LaunchReport>::failure(bin.message());
+    std::filesystem::path agent_bin;
+    if (!options.dry_run) {
+        auto bin = find_agent_bin(options.agent, options.bin_override);
+        if (!bin) {
+            return Result<LaunchReport>::failure(bin.message());
+        }
+        agent_bin = bin.value();
+    } else if (auto bin = find_agent_bin(options.agent, options.bin_override)) {
+        agent_bin = bin.value();
     }
     const ProjectConfig resolved_project = ProjectConfig::resolve_for_prompt(
         options.project.value_or(ProjectConfig{}), options.repo_cwd ? &*options.repo_cwd : nullptr);
@@ -1170,21 +1176,20 @@ Result<LaunchReport> launch_agent_with_options(const LaunchOptions& options) {
 
     std::vector<std::string> prepare_notes;
     if (isolated_worktree && effective && resolved_project.prepare_command && !trim_copy(*resolved_project.prepare_command).empty() &&
-        !options.functions.empty()) {
+        options.function) {
         const std::string tmpl = trim_copy(*resolved_project.prepare_command);
-        for (const auto& fn : options.functions) {
-            const std::string cmd = fill_template(tmpl, resolved_project, fn);
-            const auto ran = run_shell_command(cmd, &*effective, false);
-            if (ran.ok()) {
-                const std::string out = trim_copy(ran.out);
-                if (!out.empty()) {
-                    prepare_notes.push_back(fn.name + ": " + out);
-                }
-            } else {
-                const std::string detail = trim_copy(!ran.err.empty() ? ran.err : ran.out);
-                prepare_notes.push_back(fn.name + " (prepare failed, exit " + std::to_string(ran.status) +
-                                        (detail.empty() ? ")" : "): " + detail));
+        const auto& fn = *options.function;
+        const std::string cmd = fill_template(tmpl, resolved_project, fn);
+        const auto ran = run_shell_command(cmd, &*effective, false);
+        if (ran.ok()) {
+            const std::string out = trim_copy(ran.out);
+            if (!out.empty()) {
+                prepare_notes.push_back(fn.name + ": " + out);
             }
+        } else {
+            const std::string detail = trim_copy(!ran.err.empty() ? ran.err : ran.out);
+            prepare_notes.push_back(fn.name + " (prepare failed, exit " + std::to_string(ran.status) +
+                                    (detail.empty() ? ")" : "): " + detail));
         }
     }
 
@@ -1214,33 +1219,37 @@ Result<LaunchReport> launch_agent_with_options(const LaunchOptions& options) {
     if (!prompt_path) {
         return Result<LaunchReport>::failure(prompt_path.message());
     }
-    const TerminalHost resolved_host = options.terminal == TerminalHost::Auto ? detect_host() : options.terminal;
-    Result<std::string> host = Result<std::string>::failure("failed to launch terminal");
-    if (resolved_host == TerminalHost::Windows) {
-        const std::string ps_script =
-            agent_powershell_script(options.agent, bin.value(), prompt_path.value(), effective ? &*effective : nullptr, options.extra_args,
-                                    options.grok_mode, opencode_config ? &*opencode_config : nullptr);
-        auto script = write_windows_run_script_tagged(ps_script, options.handoff_tag);
-        if (!script) {
-            return Result<LaunchReport>::failure(script.message());
+    std::string terminal = "dry-run";
+    if (!options.dry_run) {
+        const TerminalHost resolved_host = options.terminal == TerminalHost::Auto ? detect_host() : options.terminal;
+        Result<std::string> host = Result<std::string>::failure("failed to launch terminal");
+        if (resolved_host == TerminalHost::Windows) {
+            const std::string ps_script =
+                agent_powershell_script(options.agent, agent_bin, prompt_path.value(), effective ? &*effective : nullptr, options.extra_args,
+                                        options.grok_mode, opencode_config ? &*opencode_config : nullptr);
+            auto script = write_windows_run_script_tagged(ps_script, options.handoff_tag);
+            if (!script) {
+                return Result<LaunchReport>::failure(script.message());
+            }
+            host = spawn_windows_ps1(script.value());
+        } else {
+            const std::string shell =
+                agent_shell_command(options.agent, agent_bin, prompt_path.value(), effective ? &*effective : nullptr, options.extra_args, options.grok_mode,
+                                    opencode_config ? &*opencode_config : nullptr);
+            host = spawn_in_new_terminal_tagged(resolved_host, shell, options.handoff_tag);
         }
-        host = spawn_windows_ps1(script.value());
-    } else {
-        const std::string shell =
-            agent_shell_command(options.agent, bin.value(), prompt_path.value(), effective ? &*effective : nullptr, options.extra_args, options.grok_mode,
-                                opencode_config ? &*opencode_config : nullptr);
-        host = spawn_in_new_terminal_tagged(resolved_host, shell, options.handoff_tag);
-    }
-    if (!host) {
-        return Result<LaunchReport>::failure(host.message());
+        if (!host) {
+            return Result<LaunchReport>::failure(host.message());
+        }
+        terminal = host.value();
     }
     LaunchReport report;
     report.agent = options.agent;
     report.grok_mode = options.grok_mode;
     report.prompt_path = prompt_path.value();
     report.repo_cwd = effective;
-    report.terminal = host.value();
-    report.bin = bin.value();
+    report.terminal = terminal;
+    report.bin = agent_bin;
     return report;
 }
 

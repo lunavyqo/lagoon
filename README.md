@@ -41,15 +41,14 @@ Unpack and put `lagoon` (or `lagoon.exe`) on your `PATH`.
   most unmatched, fewest unmatched, most functions, most bytes). Name is the
   default.
 - Priority lists: nearly done, best scaffolded, biggest / smallest
-- Prompt builder with **mass batcher** (multiple slots of max 16; **`,`**/**`.`**
-  switch; **`+`** new empty batch; overflow auto-opens batch 2+), clipboard copy
-  of the active slot,
-  **`g`** / **`Shift+g`** to launch **Grok / Codex / Claude / Cursor / OpenCode / Antigravity** —
-  one separate terminal window per non-empty batch (set `local_repo` per
-  project; default agent configurable), and **`Shift+b`** clear active batch;
-  **multiple templates** (built-in `lagoon` plus user TOML under
-  `~/.config/lagoon/templates`), and optional near-miss / decompiler draft
-  attachment (`d` / `h`)
+- Prompt builder with **one function per chat**. **`b`** queues the selected
+  function as its own batch; **`,`**/**`.`** switch slots; **`+`** opens a new
+  empty batch; **`Shift+b`** clears every batch. Clipboard copy uses the active
+  slot. **`g`** / **`Shift+g`** launch **Grok / Codex / Claude / Cursor /
+  OpenCode / Antigravity** — one terminal window per non-empty batch (set
+  `local_repo` per project; default agent configurable). **Multiple templates**
+  (built-in `lagoon` plus user TOML under `~/.config/lagoon/templates`), and
+  optional near-miss / decompiler draft attachment (`d` / `h`)
 - Optional **pluggable claims** coordination: any HTTP coordinator via
   `project.claimsApi` (sm64ds uses tangos.dev); TUI can
   **sign in / try-lock / renew / release** like the web viewer (`L` selected,
@@ -80,10 +79,16 @@ lagoon --repo https://github.com/you/your-decomp
 
 # Non-interactive
 lagoon generate --asm path/to/asm
-lagoon stats --input path/to/lagoon-db.json
-lagoon list --input path/to/lagoon-db.json --priority nearly
-lagoon prompt --input path/to/lagoon-db.json --id 'module:0x02000000'
+lagoon stats --json
+lagoon modules --json
+lagoon list --status unmatched --module arm9 --limit 0 --json
+lagoon show --id 'module:0x02000000' --json
+lagoon prompt --id 'module:0x02000000'
 lagoon prompt --id '…' --template short
+lagoon launch --id 'module:0x02000000' --agent grok --mode run
+lagoon launch --id 'module:0x02000000' --id 'module:0x02000100' --dry-run --json
+lagoon launch --id 'module:0x02000000' --dry-run --json
+lagoon agents
 lagoon templates list
 lagoon templates default short
 ```

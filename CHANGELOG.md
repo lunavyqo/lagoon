@@ -37,6 +37,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Full matching CLI** — `lagoon launch` runs the same worktree, slice, prompt,
+  and agent handoff path as TUI `g`, including `--dry-run`, `--mode run`, and
+  `--json`. `list`, `show`, `modules`, `stats`, and `claims list` accept `--json`.
+  `list` can filter by `--module`, `--query`, and `--status`, and `--limit 0`
+  prints every row. `prompt` takes one `--id`. `launch` accepts repeated `--id`
+  values and starts one chat per function.
+
 - **Decompiled code in details** — `details/<module>.json` entries support
   optional `source` (string or line array), `srcPath`, and `srcLine` fields,
   displayed in the TUI Detail pane for matched functions.
@@ -48,6 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `project.setup`.
 
 ### Changed
+
+- **One function per chat** — each batch slot holds a single function. TUI `g`
+  still launches every non-empty batch at once, each in its own window. Prompts
+  never combine multiple functions.
 
 - **Default atlas lookup fetches from the repository** — running `lagoon`
   without `--input` or `--repo` now resolves the checkout (`LAGOON_LOCAL_REPO`,
