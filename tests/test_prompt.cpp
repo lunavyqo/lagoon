@@ -45,7 +45,7 @@ TEST_CASE("stock prompt is project-agnostic and supports quick addition") {
     detail.draft = "int f(void) { return 0; }\n";
     detail.draft_div = 2;
     chaos::FunctionPrompt item{sample_fn(), detail};
-    const auto text = chaos::build_prompt(sample_project(), {item}, {});
+    const auto text = chaos::build_prompt(sample_project(), item, {});
 
     CHECK(text.find("Match one demo function to the retail binary, byte-for-byte.") != std::string::npos);
     CHECK(text.find("FUNCTION: func_020009e0   module: mod   addr: 0x20009e0   size: 120 bytes") != std::string::npos);
@@ -78,22 +78,15 @@ TEST_CASE("stock prompt is project-agnostic and supports quick addition") {
     CHECK(text.find("CLAIMS.md") == std::string::npos);
     CHECK(text.find("REQUIRED — CLAIMS") == std::string::npos);
 
-    auto second = sample_fn();
-    second.name = "func_b";
-    second.id = "mod:0x2";
-    const auto multi = chaos::build_prompt(sample_project(), {chaos::FunctionPrompt{sample_fn(), std::nullopt}, chaos::FunctionPrompt{second, std::nullopt}}, {});
-    CHECK(multi.starts_with("Match 2 demo functions to the retail binary, byte-for-byte."));
-    CHECK(multi.find("for each function, one at a time (verify before moving on)") != std::string::npos);
-
     chaos::PromptOptions quick;
     quick.quick_addition = "  Prefer -O2; keep signature intact.  ";
-    const auto added = chaos::build_prompt(sample_project(), {chaos::FunctionPrompt{sample_fn(), std::nullopt}}, quick);
+    const auto added = chaos::build_prompt(sample_project(), chaos::FunctionPrompt{sample_fn(), std::nullopt}, quick);
     CHECK(added.find("QUICK ADDITION") != std::string::npos);
     auto trimmed = chaos::trim_end_copy(added);
     CHECK(trimmed.ends_with("Prefer -O2; keep signature intact."));
     chaos::PromptOptions blank;
     blank.quick_addition = "   \n  ";
-    CHECK(chaos::build_prompt(sample_project(), {chaos::FunctionPrompt{sample_fn(), std::nullopt}}, blank).find("QUICK ADDITION") == std::string::npos);
+    CHECK(chaos::build_prompt(sample_project(), chaos::FunctionPrompt{sample_fn(), std::nullopt}, blank).find("QUICK ADDITION") == std::string::npos);
 }
 
 TEST_CASE("near-miss and decompiler draft toggles") {
@@ -107,7 +100,7 @@ TEST_CASE("near-miss and decompiler draft toggles") {
 
     chaos::PromptOptions on;
     on.decompiler_dir = dir.path;
-    const auto text = chaos::build_builtin_prompt(sample_project(), {chaos::FunctionPrompt{sample_fn(), detail}}, on);
+    const auto text = chaos::build_builtin_prompt(sample_project(), chaos::FunctionPrompt{sample_fn(), detail}, on);
     CHECK(text.find("NEAR-MISS DRAFT") != std::string::npos);
     CHECK(text.find("int near_miss_f(void)") != std::string::npos);
     CHECK(text.find("DECOMPILER DRAFT") != std::string::npos);
@@ -117,7 +110,7 @@ TEST_CASE("near-miss and decompiler draft toggles") {
     off.include_near_miss_draft = false;
     off.include_decompiler_draft = false;
     off.decompiler_dir = dir.path;
-    const auto hidden = chaos::build_builtin_prompt(sample_project(), {chaos::FunctionPrompt{sample_fn(), detail}}, off);
+    const auto hidden = chaos::build_builtin_prompt(sample_project(), chaos::FunctionPrompt{sample_fn(), detail}, off);
     CHECK(hidden.find("NEAR-MISS DRAFT") == std::string::npos);
     CHECK(hidden.find("DECOMPILER DRAFT") == std::string::npos);
     CHECK(hidden.find("Near-miss drafts:  OFF") != std::string::npos);
@@ -140,7 +133,7 @@ TEST_CASE("local lagoon config overrides the atlas pin") {
                 .ok());
     chaos::PromptOptions opts;
     opts.local_repo = dir.path;
-    const auto text = chaos::build_prompt(project, {chaos::FunctionPrompt{sample_fn(), std::nullopt}}, opts);
+    const auto text = chaos::build_prompt(project, chaos::FunctionPrompt{sample_fn(), std::nullopt}, opts);
     CHECK(text.find("COMPILER: cc 2.0 -O2") != std::string::npos);
     CHECK(text.find("COMPILER: cc 1.0 -O2") == std::string::npos);
     CHECK(text.find("--version 2.0") != std::string::npos);
@@ -152,7 +145,7 @@ TEST_CASE("prompt claims block uses live claimsApi without legacy tool or CLAIMS
     project.claims_api = "https://claims.example/api/claims/";
     chaos::FunctionPrompt item{sample_fn(), std::nullopt};
 
-    const auto no_session = chaos::build_prompt(project, {item}, {});
+    const auto no_session = chaos::build_prompt(project, item, {});
     CHECK(no_session.find("REQUIRED — CLAIMS") != std::string::npos);
     CHECK(no_session.find("https://claims.example/api/claims") != std::string::npos);
     CHECK(no_session.find("CLAIMS API KEY") == std::string::npos);
@@ -162,7 +155,7 @@ TEST_CASE("prompt claims block uses live claimsApi without legacy tool or CLAIMS
 
     chaos::PromptOptions with_session;
     with_session.claims_session = chaos::ClaimsSession{"tok_secret", "lunavyqo"};
-    const auto live = chaos::build_prompt(project, {item}, with_session);
+    const auto live = chaos::build_prompt(project, item, with_session);
     CHECK(live.find("REQUIRED — CLAIMS") != std::string::npos);
     CHECK(live.find("CLAIMS API KEY (send as X-Api-Key on every write): tok_secret") != std::string::npos);
     CHECK(live.find("POST https://claims.example/api/claims/try-lock") != std::string::npos);
@@ -199,16 +192,16 @@ TEST_CASE("module-nested decompiler dumps and contextCommand hook") {
     chaos::PromptOptions opts;
     opts.local_repo = dir.path;
 
-    const auto adv_prompt = chaos::build_prompt(project, {chaos::FunctionPrompt{adv_fn, std::nullopt}}, opts);
+    const auto adv_prompt = chaos::build_prompt(project, chaos::FunctionPrompt{adv_fn, std::nullopt}, opts);
     CHECK(adv_prompt.find("DECOMPILER DRAFT") != std::string::npos);
     CHECK(adv_prompt.find("void func_8006737C(void)") != std::string::npos);
 
-    const auto slus_prompt = chaos::build_prompt(project, {chaos::FunctionPrompt{slus_fn, std::nullopt}}, opts);
+    const auto slus_prompt = chaos::build_prompt(project, chaos::FunctionPrompt{slus_fn, std::nullopt}, opts);
     CHECK(slus_prompt.find("int func_80010000(void)") != std::string::npos);
 
     chaos::clear_context_cache();
     project.context_command = "echo CONTEXT {moduleShort} 0x{addrHexUpper} 0x{endHexUpper}";
-    const auto with_ctx = chaos::build_prompt(project, {chaos::FunctionPrompt{adv_fn, std::nullopt}}, opts);
+    const auto with_ctx = chaos::build_prompt(project, chaos::FunctionPrompt{adv_fn, std::nullopt}, opts);
     CHECK(with_ctx.find("CONTEXT adv 0x8006737C 0x800673B4") != std::string::npos);
 
     // Local lagoon.config.json overlays worktreeLinks, decompilerDir, prepareCommand, contextCommand.

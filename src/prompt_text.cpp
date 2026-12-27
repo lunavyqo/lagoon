@@ -25,14 +25,10 @@ std::string draft_policy_block(const PromptOptions& options) {
 
 }  // namespace
 
-std::string prompt_header(const ProjectConfig& project, std::size_t count, const PromptOptions& options) {
+std::string prompt_header(const ProjectConfig& project, const PromptOptions& options) {
     const std::string name = project.name.empty() ? "decomp" : project.name;
     std::vector<std::string> lines;
-    if (count == 1) {
-        lines.push_back("Match one " + name + " function to the retail binary, byte-for-byte.");
-    } else {
-        lines.push_back("Match " + std::to_string(count) + " " + name + " functions to the retail binary, byte-for-byte.");
-    }
+    lines.push_back("Match one " + name + " function to the retail binary, byte-for-byte.");
     if (project.setup) {
         lines.emplace_back();
         std::string setup = *project.setup;
@@ -134,11 +130,11 @@ std::string prompt_section(const ProjectConfig& project, const ChaosFunction& fu
     return join_strings(lines, "\n");
 }
 
-std::vector<std::string> claims_block(const ProjectConfig& project, std::size_t count, const ClaimsSession* session) {
+std::vector<std::string> claims_block(const ProjectConfig& project, const ClaimsSession* session) {
     if (!project.claims_api || trim_copy(*project.claims_api).empty()) {
         return {};
     }
-    const char* each = count > 1 ? "EACH function above" : "the function above";
+    const char* each = "the function above";
     const std::string handle = session && !session->handle.empty() ? session->handle : "YOUR_HANDLE";
     std::string api = trim_copy(*project.claims_api);
     while (!api.empty() && api.back() == '/') {
@@ -173,12 +169,12 @@ std::vector<std::string> claims_block(const ProjectConfig& project, std::size_t 
     return lines;
 }
 
-std::string prompt_footer(const ProjectConfig& project, std::size_t count, const PromptOptions& options) {
+std::string prompt_footer(const ProjectConfig& project, const PromptOptions& options) {
     std::vector<std::string> lines;
     if (project.rules) {
         lines.push_back("Rules: " + *project.rules);
     }
-    const auto claims = claims_block(project, count, options.claims_session ? &*options.claims_session : nullptr);
+    const auto claims = claims_block(project, options.claims_session ? &*options.claims_session : nullptr);
     if (!claims.empty()) {
         if (!lines.empty()) {
             lines.emplace_back();
@@ -188,8 +184,7 @@ std::string prompt_footer(const ProjectConfig& project, std::size_t count, const
     if (!lines.empty()) {
         lines.emplace_back();
     }
-    const char* multi = count > 1 ? " for each function, one at a time (verify before moving on)" : "";
-    lines.push_back(std::string("Matched means byte-identical - iterate until the verify command reports a MATCH") + multi + ".");
+    lines.push_back("Matched means byte-identical - iterate until the verify command reports a MATCH.");
     lines.push_back("Pull the latest changes, review, and work from there. Assume all local files are stale until you have pulled and reviewed.");
     if (options.include_near_miss_draft && project.near_miss_note) {
         lines.emplace_back();

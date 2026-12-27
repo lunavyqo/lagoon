@@ -1,10 +1,9 @@
 std::string App::batch_summary() const {
-    const auto current = batches.current().size();
+    const auto filled = batches.total_items();
     if (batches.slot_count() <= 1) {
-        return std::to_string(current) + "/" + std::to_string(batch_max);
+        return std::to_string(filled);
     }
-    return std::to_string(batches.active + 1) + "/" + std::to_string(batches.slot_count()) + " · " + std::to_string(current) + "/" + std::to_string(batch_max) + " (" +
-           std::to_string(batches.total_items()) + " fn)";
+    return std::to_string(batches.active + 1) + "/" + std::to_string(batches.slot_count()) + " · " + std::to_string(filled) + " chats";
 }
 
 std::optional<std::pair<std::size_t, std::size_t>> App::batch_at(const std::string& id) const { return batches.find(id); }
@@ -251,9 +250,7 @@ std::string App::frame(int rows, int cols) {
             return std::string(" select a function above ");
         }
         if (const auto at = batch_at(function->id)) {
-            const auto slot_len = at->first > 0 && at->first <= batches.slots.size() ? batches.slots[at->first - 1].size() : 0;
-            return " BATCHED [" + std::to_string(at->first) + ":" + std::to_string(at->second) + "]  ·  batch " + std::to_string(at->first) + "/" +
-                   std::to_string(batches.slot_count()) + "  ·  " + std::to_string(at->second) + "/" + std::to_string(slot_len) + " ";
+            return " BATCHED [" + std::to_string(at->first) + "]  ·  one function per chat  ·  g launches every batch ";
         }
         const auto lock = locked.find(function->id);
         if (lock != locked.end()) {
@@ -263,9 +260,9 @@ std::string App::frame(int rows, int cols) {
             }
         }
         if (batches.total_items() == 0) {
-            return " not in batch  ·  " + batch_summary() + "  ·  Prompt uses active batch only ";
+            return std::string(" not batched  ·  b adds this function as its own chat ");
         }
-        return " not in batch  ·  " + batch_summary() + " ";
+        return std::string(" not batched  ·  " + batch_summary());
     };
 
     auto paint_detail = [&](Rect area) {
@@ -334,10 +331,7 @@ std::string App::frame(int rows, int cols) {
             if (!member) {
                 return std::string();
             }
-            if (batches.slot_count() <= 1) {
-                return "[B" + std::to_string(member->second) + "]";
-            }
-            return "[" + std::to_string(member->first) + ":" + std::to_string(member->second) + "]";
+            return "[B" + std::to_string(member->first) + "]";
         };
         int name_w = 0;
         int size_w = 0;
@@ -379,20 +373,8 @@ std::string App::frame(int rows, int cols) {
             (void)badge_fg;
             functions.emplace_back(std::move(badge_text), tone);
         }
-        std::size_t batched_here = 0;
-        if (module_sel < module_names.size()) {
-            for (const auto& slot : batches.slots) {
-                for (const auto& id : slot) {
-                    const auto* function = db->find_by_id(id);
-                    if (function != nullptr && function->module == module_names[module_sel]) {
-                        ++batched_here;
-                    }
-                }
-            }
-        }
         const std::string filter = match_filter == MatchFilter::Matched ? "matched" : match_filter == MatchFilter::Unmatched ? "unmatched" : "all";
-        const std::string fn_title = " Functions (" + std::to_string(visible.size()) + ") · " + filter + " · batch " + batch_summary() + " (" +
-                                     std::to_string(batched_here) + " here)";
+        const std::string fn_title = " Functions (" + std::to_string(visible.size()) + ") · " + filter + " · batch " + batch_summary() + " ";
         if (columns.size() > 1) {
             paint_lines(columns[1], fn_title, functions, list_sel, list_scroll, border_tone);
         }
@@ -401,15 +383,6 @@ std::string App::frame(int rows, int cols) {
         }
     } else if (!body.empty() && screen == Screen::Priorities && db) {
         const auto panes = chaos::ui::split_vertical_percent(body, 55);
-        auto batch_mark = [&](const std::optional<std::pair<std::size_t, std::size_t>>& member) {
-            if (!member) {
-                return std::string();
-            }
-            if (batches.slot_count() <= 1) {
-                return "[B" + std::to_string(member->second) + "]";
-            }
-            return "[" + std::to_string(member->first) + ":" + std::to_string(member->second) + "]";
-        };
         auto extra_of = [&](const ChaosFunction& function) {
             if (priority == PriorityMode::Nearly) {
                 return "div=" + std::to_string(function.div.value_or(0));
@@ -418,6 +391,12 @@ std::string App::frame(int rows, int cols) {
                 return "sim=" + fmt::format("{:.2f}", function.sim.value_or(0.0));
             }
             return std::to_string(function.size) + "B";
+        };
+        auto batch_mark = [&](const std::optional<std::pair<std::size_t, std::size_t>>& member) {
+            if (!member) {
+                return std::string();
+            }
+            return "[B" + std::to_string(member->first) + "]";
         };
         int module_w = 0;
         int name_w = 0;
@@ -452,7 +431,8 @@ std::string App::frame(int rows, int cols) {
             Tone tone = selected ? Tone{Palette::accent, Palette::panel, true} : member ? Tone{Palette::batch, Palette::bg, true} : paper;
             lines.emplace_back(std::move(line), tone);
         }
-        const std::string title = " " + std::string(priority_mode_label(priority)) + "  ·  " + std::to_string(visible.size()) + " rows  ·  batch " + batch_summary() + " ";
+        const std::string title = " " + std::string(priority_mode_label(priority)) + "  ·  " + std::to_string(visible.size()) + " rows  ·  batch " +
+                                  batch_summary() + " ";
         if (!panes.empty()) {
             paint_lines(panes[0], title, lines, list_sel, list_scroll, border_tone);
         }
@@ -460,29 +440,24 @@ std::string App::frame(int rows, int cols) {
             paint_detail(panes[1]);
         }
     } else if (!body.empty() && screen == Screen::Prompt) {
-        const auto& ids = batches.current();
-        const bool active_empty = ids.empty();
-        std::string roster = active_empty ? "batch empty — overflow past 16 opens batch 2+" : std::string();
-        if (!active_empty && db) {
-            for (std::size_t index = 0; index < ids.size(); ++index) {
-                const auto* function = db->find_by_id(ids[index]);
-                if (function == nullptr) {
-                    continue;
-                }
-                if (!roster.empty()) {
-                    roster += "  ·  ";
-                }
-                roster += batches.slot_count() <= 1 ? "[B" + std::to_string(index + 1) + "] " + function->name
-                                                    : "[" + std::to_string(batches.active + 1) + ":" + std::to_string(index + 1) + "] " + function->name;
+        const std::string prompt_id = prompt_function_id();
+        const ChaosFunction* function = db && !prompt_id.empty() ? db->find_by_id(prompt_id) : nullptr;
+        const bool none_selected = function == nullptr;
+        std::string roster = none_selected ? "no function selected — press b to batch one function per chat" : std::string();
+        if (!none_selected) {
+            if (const auto at = batch_at(function->id)) {
+                roster = "[B" + std::to_string(at->first) + "] " + function->name + "  ·  " + function->id;
+            } else {
+                roster = function->name + "  ·  " + function->id;
             }
         }
         const std::string add_bit = !quick || trim_copy(*quick).empty() ? "add:off" : "add:on";
         const std::string title = " Prompt  ·  " + templates.default_id() + "  ·  batch " + batch_summary() + "  ·  drafts:" +
                                   std::string(near_miss ? "on" : "off") + "  decompiler:" + std::string(decompiler ? "on" : "off") + "  ·  " + add_bit;
-        const Tone frame = active_empty ? border_tone : Tone{Palette::batch, Palette::bg, false};
+        const Tone frame = none_selected ? border_tone : Tone{Palette::batch, Palette::bg, false};
         const Rect inner = canvas.box(body, title, frame, paper);
         if (!inner.empty()) {
-            canvas.row(inner.x, inner.y, inner.w, roster, active_empty ? muted : Tone{Palette::batch, Palette::bg, true});
+            canvas.row(inner.x, inner.y, inner.w, roster, none_selected ? muted : Tone{Palette::batch, Palette::bg, true});
             if (inner.h > 1) {
                 canvas.row(inner.x, inner.y + 1, inner.w, "", paper);
             }
@@ -554,9 +529,9 @@ std::string App::frame(int rows, int cols) {
             } else if (screen == Screen::Priorities) {
                 context = {{"↑/↓", "move"}, {"n", "list"}, {"enter", "overview"}, {"b", "batch"}, {",/.+", "slots"}, {"S-b", "clear-all"}, {"pgup", "detail"}};
             } else if (screen == Screen::Prompt) {
-                context = {{"j/k", "scroll"}, {"a", "add note"}, {"t", "template"}, {"d/h", "drafts"}, {"c", "copy"}, {"g", "launch"}, {"S-g", "agents"}};
+                context = {{"j/k", "scroll"}, {",/.", "slots"}, {"a", "add note"}, {"t", "template"}, {"d/h", "drafts"}, {"c", "copy"}, {"g", "launch all"}, {"S-g", "agents"}};
             } else if (screen == Screen::Claims) {
-                context = {{"i/o", "sign in/out"}, {"L", "claim sel"}, {"A", "claim all"}, {"y/x", "renew/release"}, {"r", "refresh"}};
+                context = {{"i/o", "sign in/out"}, {"L", "claim sel"}, {"A", "claim batches"}, {"y/x", "renew/release"}, {"r", "refresh"}};
             }
         }
         auto paint_hints = [&](int y, const std::vector<Hint>& hints) {
@@ -626,11 +601,12 @@ std::string App::frame(int rows, int cols) {
             "  tab / S-tab next / previous screen",
             "  1 2 3 4     Overview · Priorities · Prompt · Claims",
             "  u           update the atlas",
-            "  b           add/remove the selected function (max 16 per batch)",
+            "  b           add/remove the selected function as its own chat",
             "  , / .       previous / next batch slot",
             "  +           new empty batch",
             "  Shift+b     clear every batch",
             "  c           copy the active batch prompt",
+            "  g           launch every non-empty batch as its own chat",
             "",
             "OVERVIEW",
             "  ←/→         modules     ↑/↓ functions",

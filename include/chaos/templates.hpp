@@ -70,7 +70,7 @@ struct TemplateStore {
     [[nodiscard]] const std::filesystem::path* path_for(std::string_view id) const;
     [[nodiscard]] Result<std::filesystem::path> editable_path(std::string_view id) const;
     [[nodiscard]] Result<std::filesystem::path> create_from_builtin(std::string_view id, const std::string* display_name) const;
-    [[nodiscard]] Result<std::string> render(std::string_view id, const ProjectConfig& project, const std::vector<FunctionPrompt>& functions,
+    [[nodiscard]] Result<std::string> render(std::string_view id, const ProjectConfig& project, const FunctionPrompt& function,
                                              const PromptOptions& options) const;
 };
 
@@ -81,7 +81,7 @@ struct TemplateStore {
 [[nodiscard]] Result<void> open_in_editor(const std::filesystem::path& path);
 [[nodiscard]] Result<std::string> sanitize_template_id(std::string_view raw);
 [[nodiscard]] std::string lagoon_scaffold_toml(std::string_view display_name);
-[[nodiscard]] std::string render_user_template(const UserTemplateFile& file, const ProjectConfig& project,
-                                               const std::vector<FunctionPrompt>& functions, const PromptOptions& options);
+[[nodiscard]] std::string render_user_template(const UserTemplateFile& file, const ProjectConfig& project, const FunctionPrompt& function,
+                                               const PromptOptions& options);
 
 }  // namespace chaos

@@ -488,12 +488,13 @@ struct App {
     void bind_checkout();
     void refresh_claims();
     void rebuild();
-    [[nodiscard]] std::string render_batch_prompt(const std::vector<std::string>& ids,
-                                                  const std::filesystem::path* context_cwd = nullptr);
+    [[nodiscard]] std::string prompt_function_id() const;
+    [[nodiscard]] std::string render_function_prompt(const std::string& id, const std::filesystem::path* context_cwd = nullptr);
     void rebuild_prompt();
     [[nodiscard]] PromptOptions options() const;
     [[nodiscard]] ProjectConfig project_config() const;
     [[nodiscard]] const ChaosFunction* selected() const;
+    [[nodiscard]] bool function_locked_by_other(const std::string& id) const;
     void move_list(int delta);
     void toggle_batch();
     void launch(AgentKind kind);
@@ -629,39 +630,53 @@ void App::rebuild() {
     }
 }
 
-std::string App::render_batch_prompt(const std::vector<std::string>& ids, const std::filesystem::path* context_cwd) {
-    if (!db) {
+std::string App::prompt_function_id() const {
+    if (!batches.current().empty()) {
+        return batches.current().front();
+    }
+    if (const auto* function = selected()) {
+        return function->id;
+    }
+    return {};
+}
+
+std::string App::render_function_prompt(const std::string& id, const std::filesystem::path* context_cwd) {
+    if (!db || id.empty()) {
         return {};
     }
-    std::vector<FunctionPrompt> items;
-    items.reserve(ids.size());
-    for (const auto& id : ids) {
-        const auto* function = db->find_by_id(id);
-        if (function == nullptr) {
-            continue;
+    const auto* function = db->find_by_id(id);
+    if (function == nullptr) {
+        return {};
+    }
+    FunctionPrompt item;
+    item.function = *function;
+    if (cache) {
+        auto detail = cache->load_function(client, function->module, function->name);
+        if (detail && detail.value()) {
+            item.detail = std::move(*detail.value());
         }
-        FunctionPrompt item;
-        item.function = *function;
-        if (cache) {
-            auto detail = cache->load_function(client, function->module, function->name);
-            if (detail && detail.value()) {
-                item.detail = std::move(*detail.value());
-            }
-        }
-        items.push_back(std::move(item));
     }
     const auto project = project_config();
     auto opts = options();
     if (context_cwd != nullptr) {
         opts.context_cwd = *context_cwd;
     }
-    const auto rendered = templates.render(templates.default_id(), project, items, opts);
+    const auto rendered = templates.render(templates.default_id(), project, item, opts);
     return rendered ? rendered.value() : rendered.message();
 }
 
 void App::rebuild_prompt() {
     rebuild();
-    prompt_text = render_batch_prompt(batches.current());
+    prompt_text = render_function_prompt(prompt_function_id());
+}
+
+bool App::function_locked_by_other(const std::string& id) const {
+    const auto found = locked.find(id);
+    if (found == locked.end()) {
+        return false;
+    }
+    const std::string handle = session ? session->handle : std::string();
+    return !lock_is_mine(found->second, handle.empty() ? nullptr : &handle);
 }
 
 void App::refresh_claims() {
@@ -673,6 +688,9 @@ void App::refresh_claims() {
     if (claims) {
         locked = merge_locked_map(db->functions, claims.value().first);
         claims_status = std::to_string(claims.value().first.size()) + (claims.value().second ? " live" : " offline");
+        for (auto& slot : batches.slots) {
+            std::erase_if(slot, [&](const std::string& id) { return function_locked_by_other(id); });
+        }
     } else {
         claims_status = claims.message();
     }
@@ -749,13 +767,9 @@ void App::toggle_batch() {
     if (function == nullptr) {
         return;
     }
-    const auto found = locked.find(function->id);
-    if (found != locked.end()) {
-        const std::string handle = session ? session->handle : std::string();
-        if (!lock_is_mine(found->second, handle.empty() ? nullptr : &handle)) {
-            status = "Locked by " + found->second;
-            return;
-        }
+    if (function_locked_by_other(function->id)) {
+        status = "Locked by " + locked.find(function->id)->second;
+        return;
     }
     const auto [added, slot_number] = batches.toggle(function->id);
     if (!added) {
@@ -770,10 +784,24 @@ void App::toggle_batch() {
 }
 
 void App::launch(AgentKind kind) {
+    std::vector<std::string> ids;
     const auto non_empty = batches.non_empty_indices();
-    if (non_empty.empty()) {
-        status = "Nothing to send · batch empty (b to add, then g / Shift+g on Prompt)";
+    if (!non_empty.empty()) {
+        for (const std::size_t slot_index : non_empty) {
+            ids.push_back(batches.slots[slot_index].front());
+        }
+    } else if (const auto* function = selected()) {
+        ids.push_back(function->id);
+    }
+    if (ids.empty()) {
+        status = "Nothing to send · select a function or press b to batch, then g / Shift+g on Prompt";
         return;
+    }
+    for (const auto& id : ids) {
+        if (function_locked_by_other(id)) {
+            status = "Locked by " + locked.find(id)->second;
+            return;
+        }
     }
     const std::string* override_bin = nullptr;
     std::optional<std::string> stored;
@@ -821,27 +849,21 @@ void App::launch(AgentKind kind) {
             mode = *parsed;
         }
     }
-    const bool multi = non_empty.size() > 1;
+
+    const bool multi = ids.size() > 1;
     std::size_t opened = 0;
-    std::size_t total_fn = 0;
     std::string last_terminal;
     std::vector<std::string> errors;
     std::optional<std::string> clipboard_prompt;
-
     const auto project = project_config();
     const bool suppress_mcp = disable_mcp_enabled();
-    for (const std::size_t slot_index : non_empty) {
-        const auto& ids = batches.slots[slot_index];
-        std::vector<ChaosFunction> batch_fns;
-        batch_fns.reserve(ids.size());
-        if (db) {
-            for (const auto& id : ids) {
-                if (const auto* fn = db->find_by_id(id)) {
-                    batch_fns.push_back(*fn);
-                }
-            }
+    for (std::size_t index = 0; index < ids.size(); ++index) {
+        const auto* function = db ? db->find_by_id(ids[index]) : nullptr;
+        if (function == nullptr) {
+            errors.push_back(ids[index] + ": not found");
+            continue;
         }
-        const std::string tag = "batch" + std::to_string(slot_index + 1);
+        const std::string tag = "batch" + std::to_string(index + 1);
         LaunchOptions launch_opts;
         launch_opts.agent = kind;
         launch_opts.bin_override = override_bin;
@@ -851,40 +873,38 @@ void App::launch(AgentKind kind) {
         launch_opts.grok_mode = mode;
         launch_opts.handoff_tag = multi ? &tag : nullptr;
         launch_opts.project = project;
-        launch_opts.functions = std::move(batch_fns);
+        launch_opts.function = *function;
         launch_opts.disable_mcp = suppress_mcp;
         std::string last_rendered;
-        launch_opts.render_prompt = [&](const std::filesystem::path& effective_cwd) {
-            last_rendered = render_batch_prompt(ids, &effective_cwd);
+        const std::string function_id = function->id;
+        launch_opts.render_prompt = [&, function_id](const std::filesystem::path& effective_cwd) {
+            last_rendered = render_function_prompt(function_id, &effective_cwd);
             return last_rendered;
         };
         if (!cwd) {
-            last_rendered = render_batch_prompt(ids);
+            last_rendered = render_function_prompt(function_id);
             launch_opts.prompt = last_rendered;
             launch_opts.render_prompt = nullptr;
         }
         auto report = launch_agent_with_options(launch_opts);
         if (report) {
-            if ((!clipboard_prompt || slot_index == batches.active) && !last_rendered.empty()) {
+            if ((!clipboard_prompt || ids[index] == prompt_function_id()) && !last_rendered.empty()) {
                 clipboard_prompt = last_rendered;
             }
             ++opened;
-            total_fn += ids.size();
             last_terminal = report.value().terminal;
         } else {
-            errors.push_back("batch " + std::to_string(slot_index + 1) + ": " + report.message());
+            errors.push_back(function->name + ": " + report.message());
         }
     }
     if (clipboard_prompt) {
         (void)copy_text(*clipboard_prompt);
     }
     rebuild_prompt();
-
     if (opened == 0) {
         status = std::string(agent_label(kind)) + " launch failed · " + join_strings(errors, " · ");
     } else if (multi) {
-        status = std::string(agent_label(kind)) + " · " + std::to_string(opened) + "/" + std::to_string(non_empty.size()) + " batches (" +
-                 std::to_string(total_fn) + " fn) · " + last_terminal;
+        status = std::string(agent_label(kind)) + " · " + std::to_string(opened) + "/" + std::to_string(ids.size()) + " chats · " + last_terminal;
         if (!errors.empty()) {
             status += " · failed: " + join_strings(errors, "; ");
         }
@@ -1051,8 +1071,8 @@ void App::on_key(const Key& key) {
         return;
     }
     if (lower == 'c' && !key.shift) {
-        if (batches.current().empty()) {
-            status = "Nothing to copy · active batch empty (press b to add · ,/. switch)";
+        if (prompt_function_id().empty()) {
+            status = "Nothing to copy · select a function or press b to batch";
             return;
         }
         rebuild_prompt();
@@ -1113,6 +1133,11 @@ void App::on_key(const Key& key) {
         for (const auto& slot : batches.slots) {
             ids.insert(ids.end(), slot.begin(), slot.end());
         }
+        if (ids.empty()) {
+            if (const auto* function = selected()) {
+                ids.push_back(function->id);
+            }
+        }
         claim_ids(ids);
         return;
     }
@@ -1141,7 +1166,11 @@ void App::on_key(const Key& key) {
                 cache.reset();
                 cache.emplace(details_base_from_source(*source));
                 refresh_claims();
-                rebuild();
+                if (screen == Screen::Prompt) {
+                    rebuild_prompt();
+                } else {
+                    rebuild();
+                }
                 status = "Updated atlas";
             } else {
                 status = loaded.message();

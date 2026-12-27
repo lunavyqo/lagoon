@@ -39,7 +39,7 @@ lagoon --repo https://github.com/you/your-decomp
 When you press **`g`**, lagoon does not point every window at the checkout itself. By default it runs:
 
 ```text
-git -C <checkout> worktree add --detach <checkout>/.lagoon-worktrees/lagoon-agent-<batch>-<pid>-<ms>
+git -C <checkout> worktree add --detach <checkout>/.lagoon-worktrees/lagoon-agent-<tag>-<pid>-<ms>
 ```
 
 and puts that path in the prompt as **LOCAL DECOMP REPOSITORY**. Each agent window gets its own directory so concurrent sessions cannot `git checkout` each other off a branch. `extracted/` and `build/` are symlinked from the primary clone when present. Lagoon appends `.lagoon-worktrees/` to the primary's **`.git/info/exclude`** (local only, not committed).
