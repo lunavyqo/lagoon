@@ -3,6 +3,10 @@
 #include "chaos/templates.hpp"
 #include "chaos/util.hpp"
 
+#include <nlohmann/json.hpp>
+#include <toml++/toml.hpp>
+
+#include <algorithm>
 #include <chrono>
 #include <cctype>
 #include <sstream>
@@ -95,7 +99,7 @@ std::optional<std::filesystem::path> git_path(const std::filesystem::path& prima
     return primary / path;
 }
 
-Result<void> ensure_chaos_worktrees_excluded(const std::filesystem::path& primary) {
+Result<void> ensure_git_exclude_entry(const std::filesystem::path& primary, std::string_view entry, std::string_view comment) {
     const auto exclude = git_path(primary, "info/exclude");
     if (!exclude) {
         return Result<void>::success();
@@ -108,11 +112,17 @@ Result<void> ensure_chaos_worktrees_excluded(const std::filesystem::path& primar
     if (auto text = read_text_file(*exclude)) {
         existing = text.value();
     }
+    std::string bare(entry);
+    while (!bare.empty() && bare.back() == '/') {
+        bare.pop_back();
+    }
+    const std::string with_slash = bare + "/";
+    const std::string rooted = "/" + with_slash;
     std::size_t start = 0;
     while (start <= existing.size()) {
         const auto end = existing.find('\n', start);
         auto line = trim_copy(existing.substr(start, end == std::string::npos ? std::string::npos : end - start));
-        if (line == ".lagoon-worktrees/" || line == ".lagoon-worktrees" || line == "/.lagoon-worktrees/") {
+        if (line == bare || line == with_slash || line == rooted) {
             return Result<void>::success();
         }
         if (end == std::string::npos) {
@@ -123,27 +133,95 @@ Result<void> ensure_chaos_worktrees_excluded(const std::filesystem::path& primar
     if (!existing.empty() && existing.back() != '\n') {
         existing.push_back('\n');
     }
-    existing += "# Lagoon isolated agent worktrees (local only)\n.lagoon-worktrees/\n";
+    if (!comment.empty()) {
+        existing += "# ";
+        existing += comment;
+        existing.push_back('\n');
+    }
+    existing += with_slash + "\n";
     return write_text_file(*exclude, existing);
 }
 
-void symlink_shared_dir(const std::filesystem::path& primary, const std::filesystem::path& worktree, const char* name) {
-    const auto src = primary / name;
-    const auto dst = worktree / name;
+Result<void> ensure_chaos_worktrees_excluded(const std::filesystem::path& primary) {
+    return ensure_git_exclude_entry(primary, ".lagoon-worktrees/", "Lagoon isolated agent worktrees (local only)");
+}
+
+bool is_safe_relative_link(const std::filesystem::path& rel) {
+    if (rel.empty() || rel.is_absolute()) {
+        return false;
+    }
+    for (const auto& part : rel) {
+        if (part == "..") {
+            return false;
+        }
+    }
+    return true;
+}
+
+void symlink_shared_path(const std::filesystem::path& primary, const std::filesystem::path& worktree, std::string_view rel_raw) {
+    const std::string trimmed = trim_copy(rel_raw);
+    if (trimmed.empty()) {
+        return;
+    }
+    const auto rel = path_from_utf8(trimmed);
+    if (!is_safe_relative_link(rel)) {
+        return;
+    }
+    const auto src = primary / rel;
+    const auto dst = worktree / rel;
     std::error_code error;
     if (!std::filesystem::exists(src, error) || std::filesystem::exists(dst, error)) {
         return;
     }
-    std::filesystem::create_directory_symlink(src, dst, error);
+    if (dst.has_parent_path()) {
+        std::filesystem::create_directories(dst.parent_path(), error);
+        error.clear();
+    }
+    const bool is_dir = std::filesystem::is_directory(src, error);
+    error.clear();
+    if (is_dir) {
+        std::filesystem::create_directory_symlink(src, dst, error);
 #ifdef _WIN32
-    if (error) {
-        if (const auto cmd = which_cmd("cmd")) {
-            (void)run_command(*cmd, {"/c", "mklink", "/J", path_to_utf8(dst), path_to_utf8(src)}, nullptr, true);
+        if (error) {
+            std::string dst_win = path_to_utf8(dst);
+            std::string src_win = path_to_utf8(src);
+            std::replace(dst_win.begin(), dst_win.end(), '/', '\\');
+            std::replace(src_win.begin(), src_win.end(), '/', '\\');
+            (void)run_shell_command("mklink /J \"" + dst_win + "\" \"" + src_win + "\"", nullptr, true);
+        }
+#else
+        (void)error;
+#endif
+    } else {
+        std::filesystem::create_symlink(src, dst, error);
+        if (error) {
+            error.clear();
+            std::filesystem::create_hard_link(src, dst, error);
         }
     }
-#else
-    (void)error;
-#endif
+}
+
+std::string toml_key_segment(std::string_view key) {
+    bool bare = !key.empty();
+    for (char ch : key) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (!(std::isalnum(c) || ch == '_' || ch == '-')) {
+            bare = false;
+            break;
+        }
+    }
+    if (bare) {
+        return std::string(key);
+    }
+    std::string out = "\"";
+    for (char ch : key) {
+        if (ch == '\\' || ch == '"') {
+            out.push_back('\\');
+        }
+        out.push_back(ch);
+    }
+    out.push_back('"');
+    return out;
 }
 
 std::uint64_t process_id() {
@@ -588,7 +666,7 @@ Result<std::filesystem::path> write_prompt_file_tagged(std::string_view prompt, 
 
 std::string bootstrap_message(const std::filesystem::path& prompt_path) {
     return "Read the full match task at " + shell_path(prompt_path) +
-           " and execute it completely (verify, bank, log attempts). Work only inside the LOCAL DECOMP REPOSITORY path stated at the top of that file. Do not ask me to paste the prompt.";
+           " and execute it completely. Work only inside the LOCAL DECOMP REPOSITORY path stated at the top of that file. Do not ask me to paste the prompt.";
 }
 
 std::string with_repo_preamble(std::string_view prompt, const std::filesystem::path* repo) { return with_repo_preamble_ex(prompt, repo, nullptr); }
@@ -633,6 +711,69 @@ bool agent_isolate_worktrees_enabled() {
     return load_user_config(chaos_home() / "config.toml").agent_isolate_worktrees;
 }
 
+bool disable_mcp_enabled() {
+    if (const auto raw = product_env("DISABLE_MCP")) {
+        const std::string value = ascii_lower(trim_copy(*raw));
+        return !(value == "0" || value == "false" || value == "no" || value == "off");
+    }
+    return load_user_config(chaos_home() / "config.toml").disable_mcp;
+}
+
+Result<void> write_grok_no_mcp_config(const std::filesystem::path& worktree, const std::filesystem::path& primary) {
+    std::vector<std::string> server_names;
+    if (const auto home = home_dir()) {
+        if (const auto text = read_text_file(*home / ".grok" / "config.toml"); text.ok()) {
+            try {
+                const auto table = toml::parse(text.value());
+                if (const auto* servers = table["mcp_servers"].as_table()) {
+                    for (const auto& [key, _] : *servers) {
+                        server_names.emplace_back(key.str());
+                    }
+                }
+            } catch (const std::exception&) {
+            }
+        }
+    }
+    if (const auto excluded = ensure_git_exclude_entry(primary, ".grok/", "Lagoon per-worktree Grok config (local only)"); !excluded) {
+        return excluded;
+    }
+    std::ostringstream out;
+    out << "# Generated by lagoon — disable unused global MCP servers for headless agent runs\n";
+    for (const auto& name : server_names) {
+        out << "\n[mcp_servers." << toml_key_segment(name) << "]\n";
+        out << "enabled = false\n";
+    }
+    return write_text_file(worktree / ".grok" / "config.toml", out.str());
+}
+
+Result<std::filesystem::path> write_opencode_no_mcp_config() {
+    nlohmann::json mcp = nlohmann::json::object();
+    if (const auto home = home_dir()) {
+        if (const auto text = read_text_file(*home / ".config" / "opencode" / "opencode.json"); text.ok()) {
+            try {
+                const auto parsed = nlohmann::json::parse(text.value());
+                if (parsed.is_object() && parsed.contains("mcp") && parsed.at("mcp").is_object()) {
+                    for (const auto& [key, _] : parsed.at("mcp").items()) {
+                        mcp[key] = nlohmann::json{{"enabled", false}};
+                    }
+                }
+            } catch (const std::exception&) {
+            }
+        }
+    }
+    nlohmann::json config = {
+        {"$schema", "https://opencode.ai/config.json"},
+        {"mcp", std::move(mcp)},
+        {"compaction", {{"buffer", 40000}}},
+    };
+    const auto path = chaos_home() / "opencode-no-mcp.json";
+    auto wrote = write_text_file(path, config.dump(2) + "\n");
+    if (!wrote) {
+        return Result<std::filesystem::path>::failure(wrote.message());
+    }
+    return path;
+}
+
 std::string sanitize_worktree_slug(std::string_view tag) {
     std::string slug;
     for (char raw : tag) {
@@ -659,6 +800,11 @@ std::string sanitize_worktree_slug(std::string_view tag) {
 }
 
 Result<std::filesystem::path> prepare_agent_worktree(const std::filesystem::path& primary_in, const std::string* tag) {
+    return prepare_agent_worktree(primary_in, tag, nullptr);
+}
+
+Result<std::filesystem::path> prepare_agent_worktree(const std::filesystem::path& primary_in, const std::string* tag,
+                                                     const std::vector<std::string>* worktree_links) {
     std::error_code error;
     const auto primary = std::filesystem::canonical(primary_in, error);
     if (error) {
@@ -686,8 +832,17 @@ Result<std::filesystem::path> prepare_agent_worktree(const std::filesystem::path
     if (!ran.ok()) {
         return Result<std::filesystem::path>::failure("git worktree add --detach " + path_to_utf8(worktree) + " from " + path_to_utf8(primary) + " failed");
     }
-    symlink_shared_dir(primary, worktree, "extracted");
-    symlink_shared_dir(primary, worktree, "build");
+    std::vector<std::string> links;
+    if (worktree_links != nullptr) {
+        links = *worktree_links;
+    } else if (const auto local = ProjectConfig::load_from_local_repo(primary); local && local->worktree_links) {
+        links = *local->worktree_links;
+    } else {
+        links = {"extracted", "build"};
+    }
+    for (const auto& rel : links) {
+        symlink_shared_path(primary, worktree, rel);
+    }
     return worktree;
 }
 
@@ -753,7 +908,7 @@ std::string applescript_string(std::string_view text) {
 }
 
 std::string agent_shell_command(AgentKind agent, const std::filesystem::path& bin, const std::filesystem::path& prompt_path, const std::filesystem::path* cwd,
-                                const std::vector<std::string>& extra_args, GrokLaunchMode grok_mode) {
+                                const std::vector<std::string>& extra_args, GrokLaunchMode grok_mode, const std::filesystem::path* opencode_config) {
     std::vector<std::string> work;
     if (cwd != nullptr) {
         work.push_back("cd " + shell_single_quote(shell_path(*cwd)));
@@ -807,6 +962,9 @@ std::string agent_shell_command(AgentKind agent, const std::filesystem::path& bi
         }
         append_extra();
         cmd += " --prompt " + shell_single_quote(boot);
+        if (opencode_config != nullptr) {
+            cmd = "OPENCODE_CONFIG=" + shell_single_quote(shell_path(*opencode_config)) + " " + cmd;
+        }
     } else {
         append_extra();
         if (cwd != nullptr) {
@@ -819,11 +977,15 @@ std::string agent_shell_command(AgentKind agent, const std::filesystem::path& bi
 }
 
 std::string agent_powershell_script(AgentKind agent, const std::filesystem::path& bin, const std::filesystem::path& prompt_path,
-                                    const std::filesystem::path* cwd, const std::vector<std::string>& extra_args, GrokLaunchMode grok_mode) {
+                                    const std::filesystem::path* cwd, const std::vector<std::string>& extra_args, GrokLaunchMode grok_mode,
+                                    const std::filesystem::path* opencode_config) {
     std::vector<std::string> lines;
     lines.emplace_back("# Generated by lagoon — agent launch handoff");
     if (cwd != nullptr) {
         lines.push_back("Set-Location -LiteralPath " + powershell_single_quote(path_to_utf8(*cwd)));
+    }
+    if (agent == AgentKind::OpenCode && opencode_config != nullptr) {
+        lines.push_back("$env:OPENCODE_CONFIG = " + powershell_single_quote(path_to_utf8(*opencode_config)));
     }
     const std::string boot = bootstrap_message(prompt_path);
     std::vector<std::string> args;
@@ -967,49 +1129,114 @@ Result<LaunchReport> launch_agent(AgentKind agent, std::string_view prompt, cons
 
 Result<LaunchReport> launch_agent_tagged(AgentKind agent, std::string_view prompt, const std::string* bin_override, std::optional<std::filesystem::path> repo_cwd,
                                          const std::vector<std::string>& extra_args, TerminalHost terminal, GrokLaunchMode grok_mode, const std::string* handoff_tag) {
-    if (trim_copy(prompt).empty()) {
+    LaunchOptions opts;
+    opts.agent = agent;
+    opts.prompt = std::string(prompt);
+    opts.bin_override = bin_override;
+    opts.repo_cwd = std::move(repo_cwd);
+    opts.extra_args = extra_args;
+    opts.terminal = terminal;
+    opts.grok_mode = grok_mode;
+    opts.handoff_tag = handoff_tag;
+    return launch_agent_with_options(opts);
+}
+
+Result<LaunchReport> launch_agent_with_options(const LaunchOptions& options) {
+    if (!options.render_prompt && trim_copy(options.prompt).empty()) {
         return Result<LaunchReport>::failure("prompt is empty");
     }
-    auto bin = find_agent_bin(agent, bin_override);
+    auto bin = find_agent_bin(options.agent, options.bin_override);
     if (!bin) {
         return Result<LaunchReport>::failure(bin.message());
     }
-    std::optional<std::filesystem::path> effective = repo_cwd;
+    const ProjectConfig resolved_project = ProjectConfig::resolve_for_prompt(
+        options.project.value_or(ProjectConfig{}), options.repo_cwd ? &*options.repo_cwd : nullptr);
+
+    std::optional<std::filesystem::path> effective = options.repo_cwd;
     const std::filesystem::path* preamble_primary = nullptr;
     std::filesystem::path primary_keep;
-    if (agent_isolate_worktrees_enabled() && repo_cwd) {
-        auto worktree = prepare_agent_worktree(*repo_cwd, handoff_tag);
+    bool isolated_worktree = false;
+    if (agent_isolate_worktrees_enabled() && options.repo_cwd) {
+        const std::vector<std::string>* links = resolved_project.worktree_links ? &*resolved_project.worktree_links : nullptr;
+        auto worktree = prepare_agent_worktree(*options.repo_cwd, options.handoff_tag, links);
         if (!worktree) {
             return Result<LaunchReport>::failure(worktree.message());
         }
-        primary_keep = *repo_cwd;
+        primary_keep = *options.repo_cwd;
         preamble_primary = &primary_keep;
         effective = worktree.value();
+        isolated_worktree = true;
     }
-    const std::string body = with_repo_preamble_ex(prompt, effective ? &*effective : nullptr, preamble_primary);
-    auto prompt_path = write_prompt_file_tagged(body, handoff_tag);
+
+    std::vector<std::string> prepare_notes;
+    if (isolated_worktree && effective && resolved_project.prepare_command && !trim_copy(*resolved_project.prepare_command).empty() &&
+        !options.functions.empty()) {
+        const std::string tmpl = trim_copy(*resolved_project.prepare_command);
+        for (const auto& fn : options.functions) {
+            const std::string cmd = fill_template(tmpl, resolved_project, fn);
+            const auto ran = run_shell_command(cmd, &*effective, false);
+            if (ran.ok()) {
+                const std::string out = trim_copy(ran.out);
+                if (!out.empty()) {
+                    prepare_notes.push_back(fn.name + ": " + out);
+                }
+            } else {
+                const std::string detail = trim_copy(!ran.err.empty() ? ran.err : ran.out);
+                prepare_notes.push_back(fn.name + " (prepare failed, exit " + std::to_string(ran.status) +
+                                        (detail.empty() ? ")" : "): " + detail));
+            }
+        }
+    }
+
+    std::string prompt_body = options.render_prompt && effective ? options.render_prompt(*effective) : options.prompt;
+    if (trim_copy(prompt_body).empty()) {
+        return Result<LaunchReport>::failure("prompt is empty");
+    }
+    if (!prepare_notes.empty()) {
+        prompt_body = "WORKTREE PRE-SCAFFOLDING:\n" + join_strings(prepare_notes, "\n") + "\n\n" + prompt_body;
+    }
+
+    const bool suppress_mcp = options.disable_mcp ? *options.disable_mcp : disable_mcp_enabled();
+    std::optional<std::filesystem::path> opencode_config;
+    if (suppress_mcp) {
+        if (options.agent == AgentKind::Grok && effective) {
+            const auto& primary_for_exclude = preamble_primary != nullptr ? *preamble_primary : *effective;
+            (void)write_grok_no_mcp_config(*effective, primary_for_exclude);
+        } else if (options.agent == AgentKind::OpenCode) {
+            if (auto cfg = write_opencode_no_mcp_config()) {
+                opencode_config = std::move(cfg.value());
+            }
+        }
+    }
+
+    const std::string body = with_repo_preamble_ex(prompt_body, effective ? &*effective : nullptr, preamble_primary);
+    auto prompt_path = write_prompt_file_tagged(body, options.handoff_tag);
     if (!prompt_path) {
         return Result<LaunchReport>::failure(prompt_path.message());
     }
-    const TerminalHost resolved_host = terminal == TerminalHost::Auto ? detect_host() : terminal;
+    const TerminalHost resolved_host = options.terminal == TerminalHost::Auto ? detect_host() : options.terminal;
     Result<std::string> host = Result<std::string>::failure("failed to launch terminal");
     if (resolved_host == TerminalHost::Windows) {
-        const std::string ps_script = agent_powershell_script(agent, bin.value(), prompt_path.value(), effective ? &*effective : nullptr, extra_args, grok_mode);
-        auto script = write_windows_run_script_tagged(ps_script, handoff_tag);
+        const std::string ps_script =
+            agent_powershell_script(options.agent, bin.value(), prompt_path.value(), effective ? &*effective : nullptr, options.extra_args,
+                                    options.grok_mode, opencode_config ? &*opencode_config : nullptr);
+        auto script = write_windows_run_script_tagged(ps_script, options.handoff_tag);
         if (!script) {
             return Result<LaunchReport>::failure(script.message());
         }
         host = spawn_windows_ps1(script.value());
     } else {
-        const std::string shell = agent_shell_command(agent, bin.value(), prompt_path.value(), effective ? &*effective : nullptr, extra_args, grok_mode);
-        host = spawn_in_new_terminal_tagged(resolved_host, shell, handoff_tag);
+        const std::string shell =
+            agent_shell_command(options.agent, bin.value(), prompt_path.value(), effective ? &*effective : nullptr, options.extra_args, options.grok_mode,
+                                opencode_config ? &*opencode_config : nullptr);
+        host = spawn_in_new_terminal_tagged(resolved_host, shell, options.handoff_tag);
     }
     if (!host) {
         return Result<LaunchReport>::failure(host.message());
     }
     LaunchReport report;
-    report.agent = agent;
-    report.grok_mode = grok_mode;
+    report.agent = options.agent;
+    report.grok_mode = options.grok_mode;
     report.prompt_path = prompt_path.value();
     report.repo_cwd = effective;
     report.terminal = host.value();

@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <thread>
 
 #ifndef _WIN32
 #include <fcntl.h>
@@ -331,6 +332,10 @@ std::string format_hex(std::uint64_t value) { return fmt::format("{:x}", value);
 
 std::string format_hex_pad(std::uint64_t value, int width) { return fmt::format("{:0{}x}", value, width); }
 
+std::string format_hex_upper(std::uint64_t value) { return fmt::format("{:X}", value); }
+
+std::string format_hex_pad_upper(std::uint64_t value, int width) { return fmt::format("{:0{}X}", value, width); }
+
 std::string format_dec_pad(std::uint64_t value, int width) { return fmt::format("{:0{}}", value, width); }
 
 std::string format_f64(double value) { return fmt::format("{}", value); }
@@ -399,16 +404,11 @@ std::optional<std::uint64_t> parse_u64_flexible(std::string_view text) {
     }
 }
 
-CommandOutput run_command(const std::filesystem::path& program, const std::vector<std::string>& args,
-                          const std::filesystem::path* cwd, bool quiet) {
-    CommandOutput result;
 #ifdef _WIN32
-    std::wstring command = L"\"" + program.wstring() + L"\"";
-    for (const auto& arg : args) {
-        command += L" ";
-        const auto wide = path_from_utf8(arg).wstring();
-        command += L"\"" + wide + L"\"";
-    }
+namespace {
+
+CommandOutput run_windows_cmdline(const std::wstring& command, const std::filesystem::path* cwd, bool quiet) {
+    CommandOutput result;
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESTDHANDLES;
@@ -468,8 +468,9 @@ CommandOutput run_command(const std::filesystem::path& program, const std::vecto
         return text;
     };
     if (!quiet) {
+        std::thread err_thread([&]() { result.err = drain(err_read); });
         result.out = drain(out_read);
-        result.err = drain(err_read);
+        err_thread.join();
     }
     WaitForSingleObject(process.hProcess, INFINITE);
     DWORD code = 1;
@@ -478,7 +479,23 @@ CommandOutput run_command(const std::filesystem::path& program, const std::vecto
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     return result;
+}
+
+}  // namespace
+#endif
+
+CommandOutput run_command(const std::filesystem::path& program, const std::vector<std::string>& args,
+                          const std::filesystem::path* cwd, bool quiet) {
+#ifdef _WIN32
+    std::wstring command = L"\"" + program.wstring() + L"\"";
+    for (const auto& arg : args) {
+        command += L" ";
+        const auto wide = path_from_utf8(arg).wstring();
+        command += L"\"" + wide + L"\"";
+    }
+    return run_windows_cmdline(command, cwd, quiet);
 #else
+    CommandOutput result;
     int out_pipe[2] = {-1, -1};
     int err_pipe[2] = {-1, -1};
     if (!quiet) {
@@ -551,6 +568,16 @@ CommandOutput run_command(const std::filesystem::path& program, const std::vecto
         result.status = 1;
     }
     return result;
+#endif
+}
+
+CommandOutput run_shell_command(std::string_view command, const std::filesystem::path* cwd, bool quiet) {
+#ifdef _WIN32
+    const auto wide = path_from_utf8(command).wstring();
+    const std::wstring cmdline = L"cmd.exe /d /s /c \"" + wide + L"\"";
+    return run_windows_cmdline(cmdline, cwd, quiet);
+#else
+    return run_command(path_from_utf8("/bin/sh"), {"-c", std::string(command)}, cwd, quiet);
 #endif
 }
 

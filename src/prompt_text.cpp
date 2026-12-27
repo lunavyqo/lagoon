@@ -82,12 +82,21 @@ std::string prompt_section(const ProjectConfig& project, const ChaosFunction& fu
         lines.push_back(trim_end_copy(near->text));
         lines.emplace_back("```");
     }
-    if (const auto decomp = resolve_decompiler_draft(function, detail, options)) {
+    const auto context = resolve_function_context(project, function, options);
+    const bool context_has_decomp =
+        context && (context->find("Hex-Rays") != std::string::npos || context->find("DECOMPILER DRAFT") != std::string::npos);
+    if (!context_has_decomp) {
+        if (const auto decomp = resolve_decompiler_draft(project, function, detail, options)) {
+            lines.emplace_back();
+            lines.push_back("DECOMPILER DRAFT (approximate C — NOT byte-matching). Use for structure/types/callees, then rewrite until verify reports MATCH:");
+            lines.emplace_back("```c");
+            lines.push_back(trim_end_copy(*decomp));
+            lines.emplace_back("```");
+        }
+    }
+    if (context) {
         lines.emplace_back();
-        lines.push_back("DECOMPILER DRAFT (approximate C — NOT byte-matching). Use for structure/types/callees, then rewrite until verify reports MATCH:");
-        lines.emplace_back("```c");
-        lines.push_back(trim_end_copy(*decomp));
-        lines.emplace_back("```");
+        lines.push_back(*context);
     }
     if (detail && detail->disasm && !detail->disasm->empty()) {
         const auto& disasm = *detail->disasm;

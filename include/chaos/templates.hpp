@@ -32,6 +32,7 @@ struct UserConfig {
     std::vector<std::string> opencode_extra_args;
     std::optional<std::string> grok_default_repo;
     bool agent_isolate_worktrees = true;
+    bool disable_mcp = false;
     std::optional<std::string> grok_terminal;
 };
 

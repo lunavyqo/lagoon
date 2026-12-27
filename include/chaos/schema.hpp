@@ -41,6 +41,10 @@ struct ProjectConfig {
     std::optional<std::string> claims_api;
     std::optional<std::string> claims_auth_url;
     std::optional<std::string> discord;
+    std::optional<std::vector<std::string>> worktree_links;
+    std::optional<std::string> decompiler_dir;
+    std::optional<std::string> prepare_command;
+    std::optional<std::string> context_command;
 
     static constexpr const char* local_config_rel_paths[] = {"tools/lagoon.config.json", "lagoon.config.json"};
 
