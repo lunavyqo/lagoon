@@ -118,6 +118,7 @@ grok_default_repo = "~/src/my-decomp"
 grok_terminal = "auto"            # auto | terminal | iterm | linux | windows
 worktree_copies = []              # local files copied into each agent worktree
 queue_branch_prefixes = ["lagoon"] # branch prefixes scanned for already-matched functions
+queue_branch_scan_files = false   # if a prefixed branch has no address, read added slice files
 ```
 
 - Full match text is written to `~/.config/lagoon/last-agent-prompt.md` (and
@@ -216,7 +217,7 @@ Rendered as `header`, then each `function`, then `footer`, joined with blank lin
 |-------|---------|
 | `{name}` `{module}` `{id}` | Function identity |
 | `{addr}` `{addrHex}` `{size}` `{sizeHex}` | Address / size |
-| `{verify}` | Filled `project.verifyCommand` |
+| `{verify}` | Filled `project.verifyCommand`, including `<slice.c>` / `{slice}` |
 | `{section_verify}` | `VERIFY:` block or empty |
 | `{sibling}` `{sim}` `{section_sibling}` | Scaffold sibling |
 | `{floor}` `{section_floor}` `{div}` `{cat}` `{author}` | Metadata |

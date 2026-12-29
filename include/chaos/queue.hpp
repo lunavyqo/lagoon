@@ -33,6 +33,7 @@ struct QueueJob {
     std::string function;
     std::string module;
     std::uint64_t addr = 0;
+    std::uint64_t size = 0;
     std::string agent;
     std::string model;
     std::string worktree;
@@ -115,6 +116,12 @@ struct ReleaseReport {
     std::vector<std::string> kept;
 };
 
+struct VerifyReport {
+    std::vector<std::string> matched;
+    std::vector<std::string> failed;
+    std::vector<std::string> skipped;
+};
+
 inline constexpr std::uint64_t queue_quick_fail_ms = 60000;
 
 [[nodiscard]] std::vector<std::string> split_csv(std::string_view text);
@@ -170,6 +177,9 @@ void clear_stop_request(const std::filesystem::path& checkout, std::string_view 
 [[nodiscard]] Result<CleanReport> clean_finished_worktrees(const std::filesystem::path& checkout, bool dry_run);
 [[nodiscard]] Result<ReleaseReport> release_held_jobs(const std::filesystem::path& checkout, std::string_view tag, std::string_view status,
                                                      const std::vector<std::string>& ids);
+[[nodiscard]] Result<VerifyReport> reverify_needs_merge_jobs(const std::filesystem::path& checkout, std::string_view tag,
+                                                            const ProjectConfig& project,
+                                                            const std::vector<ChaosFunction>& functions = {});
 [[nodiscard]] std::string log_tail(const std::filesystem::path& path, std::size_t lines);
 [[nodiscard]] std::optional<QueueJob*> find_job(RunState& state, std::string_view id);
 [[nodiscard]] std::optional<const QueueJob*> find_job(const RunState& state, std::string_view id);

@@ -97,6 +97,7 @@ lagoon status --json
 lagoon stop
 lagoon run --resume --json
 lagoon release --tag wave1 --status needs_merge --json
+lagoon verify --tag wave1 --json
 lagoon run --retry-failed --json
 lagoon agents
 lagoon templates list

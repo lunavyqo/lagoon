@@ -29,7 +29,7 @@ functions. `dataSymbols` and `dataBytes` count the data list.
     "github": "https://github.com/you/your-decomp",
     "compiler": "optional",
     "setup": "optional",
-    "verifyCommand": "optional with {name} {module} {addr} {addrHex} {size} {sizeHex} {github}",
+    "verifyCommand": "optional with {name} {module} {moduleShort} {addr} {addrHex} {addrHexUpper} {size} {sizeHex} {github} {srcPath} <slice.c> {slice}",
     "worktreeCopies": ["AGENTS.md"],
     "readFirst": "optional",
     "rules": "optional",

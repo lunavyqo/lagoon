@@ -204,7 +204,7 @@ TEST_CASE("failed verify marks needs_merge and keeps the branch") {
     job.branch = chaos::job_branch_name("wave1", job);
     chaos::ProjectConfig project;
 #ifdef _WIN32
-    project.verify_command = "exit 1";
+    project.verify_command = "cmd.exe /d /c \"exit 1\"";
 #else
     project.verify_command = "false";
 #endif
@@ -581,5 +581,244 @@ TEST_CASE("cli run pauses after repeated quick identical failures") {
     CHECK_FALSE(status.at("errors").empty());
     CHECK(status.at("errors").at(0).contains("logTail"));
     chaos::unset_env_var("LAGOON_LOCAL_REPO");
+    chaos::unset_env_var("LAGOON_HOME");
+}
+
+TEST_CASE("verify placeholders substitute slice paths") {
+    chaos::ProjectConfig project;
+    project.github = "https://github.com/you/demo";
+    chaos::ChaosFunction function;
+    function.name = "movie_fn";
+    function.module = "MOVIE.EXE";
+    function.addr = 0x80090A2C;
+    function.size = 16;
+    const auto filled = chaos::fill_verify_command("tools/bin/psd.exe exe unit <slice.c> --verify --func {name} --addr 0x{addrHex}", project, function,
+                                                   "src/exe/movie/movie_80090A2C.c");
+    CHECK(filled == "tools/bin/psd.exe exe unit src/exe/movie/movie_80090A2C.c --verify --func movie_fn --addr 0x80090a2c");
+    CHECK(chaos::command_needs_shell("tools/bin/psd.exe exe unit <slice.c> --verify"));
+    CHECK_FALSE(chaos::command_needs_shell(filled));
+    const auto brace = chaos::fill_verify_command("verify {slice} {name}", project, function, "src/my module/movie_80090A2C.c");
+    CHECK(brace.find("<slice.c>") == std::string::npos);
+    CHECK(brace.find("{slice}") == std::string::npos);
+    const auto argv = chaos::split_command_argv(brace);
+    REQUIRE(argv.size() >= 2);
+    CHECK(argv[1] == "src/my module/movie_80090A2C.c");
+    const auto angle = chaos::fill_verify_command("verify <slice> --size 0x{sizeHex}", project, function, "src/adv/adv_80010000.c");
+    CHECK(angle == "verify src/adv/adv_80010000.c --size 0x10");
+}
+
+namespace {
+
+std::filesystem::path write_slice_checker(const std::filesystem::path& dir) {
+    std::filesystem::create_directories(dir / "tools");
+#ifdef _WIN32
+    const auto script = dir / "tools" / "check.cmd";
+    const std::string body = "@echo off\r\n"
+                             "echo %~1> \"%~dp0..\\verify-arg.txt\"\r\n"
+                             "if \"%~1\"==\"\" exit /b 1\r\n"
+                             "if not exist \"%~1\" exit /b 1\r\n"
+                             "echo %~1 | find \"<\" >nul && exit /b 1\r\n"
+                             "exit /b 0\r\n";
+    REQUIRE(chaos::write_text_file(script, body).ok());
+    return script;
+#else
+    const auto script = dir / "tools" / "check.sh";
+    const std::string body = "#!/bin/sh\n"
+                             "printf '%s\\n' \"$1\" > \"$(dirname \"$0\")/../verify-arg.txt\"\n"
+                             "case \"$1\" in *'<'*|'') exit 1 ;; esac\n"
+                             "test -f \"$1\" || exit 1\n"
+                             "exit 0\n";
+    REQUIRE(chaos::write_text_file(script, body).ok());
+    std::filesystem::permissions(script, std::filesystem::perms::owner_all | std::filesystem::perms::group_read | std::filesystem::perms::group_exec |
+                                             std::filesystem::perms::others_read | std::filesystem::perms::others_exec);
+    return script;
+#endif
+}
+
+}  // namespace
+
+TEST_CASE("verify substitutes slice path with spaces and does not use shell redirection") {
+    if (!chaos::which_cmd("git")) {
+        return;
+    }
+    TempDir dir;
+    const auto repo = dir.path / "primary repo";
+    REQUIRE(init_repo(repo));
+    const auto git = *chaos::which_cmd("git");
+    write_slice_checker(repo);
+    REQUIRE(chaos::write_text_file(repo / "slice.c", "decoy\n").ok());
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "add", "tools", "slice.c"}, nullptr, true).ok());
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "-c", "commit.gpgsign=false", "commit", "-m", "checker"}, nullptr, true).ok());
+    const auto worktree = dir.path / "job worktree";
+    REQUIRE(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "worktree", "add", "--detach", chaos::path_to_utf8(worktree)}, nullptr, true).ok());
+    const auto slice_dir = worktree / "src" / "my module";
+    std::filesystem::create_directories(slice_dir);
+    REQUIRE(chaos::write_text_file(slice_dir / "movie_80090A2C.c", "int movie_fn(void) { return 1; }\n").ok());
+    auto start = chaos::git_rev_parse(worktree, "HEAD");
+    REQUIRE(start.ok());
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(worktree), "add", "src/my module/movie_80090A2C.c"}, nullptr, true).ok());
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(worktree), "-c", "commit.gpgsign=false", "commit", "-m", "match"}, nullptr, true).ok());
+
+    chaos::QueueJob job;
+    job.id = "job-0001";
+    job.function_ids = {"MOVIE.EXE:0x80090A2C"};
+    job.function = "movie_fn";
+    job.module = "MOVIE.EXE";
+    job.addr = 0x80090A2C;
+    job.worktree = chaos::path_to_utf8(worktree);
+    job.start_sha = start.value();
+    job.branch = chaos::job_branch_name("wave1", job);
+    job.log_path = chaos::path_to_utf8(dir.path / "job-0001.log");
+    chaos::ProjectConfig project;
+#ifdef _WIN32
+    project.verify_command = "tools/check.cmd <slice.c> --verify";
+#else
+    project.verify_command = "tools/check.sh <slice.c> --verify";
+#endif
+    auto collected = chaos::collect_job_result(repo, job, project, "wave1", "", false);
+    REQUIRE(collected.ok());
+    if (collected.value().status != chaos::JobStatus::Matched) {
+        FAIL(collected.value().error.c_str());
+    }
+    CHECK(collected.value().status == chaos::JobStatus::Matched);
+    auto recorded = chaos::read_text_file(worktree / "verify-arg.txt");
+    REQUIRE(recorded.ok());
+    CHECK(recorded.value().find("src/my module/movie_80090A2C.c") != std::string::npos);
+    CHECK(recorded.value().find("<slice.c>") == std::string::npos);
+    CHECK(recorded.value().find("decoy") == std::string::npos);
+    (void)chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "worktree", "remove", "--force", chaos::path_to_utf8(worktree)}, nullptr, true);
+}
+
+TEST_CASE("failed verify logs the command and output tail") {
+    if (!chaos::which_cmd("git")) {
+        return;
+    }
+    TempDir dir;
+    const auto repo = dir.path / "primary";
+    REQUIRE(init_repo(repo));
+    const auto git = *chaos::which_cmd("git");
+    const auto worktree = dir.path / "wt";
+    REQUIRE(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "worktree", "add", "--detach", chaos::path_to_utf8(worktree)}, nullptr, true).ok());
+    auto start = chaos::git_rev_parse(worktree, "HEAD");
+    REQUIRE(start.ok());
+    REQUIRE(chaos::write_text_file(worktree / "match.c", "int matched(void) { return 0; }\n").ok());
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(worktree), "add", "match.c"}, nullptr, true).ok());
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(worktree), "-c", "commit.gpgsign=false", "commit", "-m", "attempt"}, nullptr, true).ok());
+    chaos::QueueJob job;
+    job.function_ids = {"ADV.BIN:0x80010000"};
+    job.function = "small";
+    job.module = "ADV.BIN";
+    job.addr = 0x80010000;
+    job.worktree = chaos::path_to_utf8(worktree);
+    job.start_sha = start.value();
+    job.branch = chaos::job_branch_name("wave1", job);
+    job.log_path = chaos::path_to_utf8(dir.path / "verify.log");
+    chaos::ProjectConfig project;
+#ifdef _WIN32
+    project.verify_command = "cmd.exe /d /c \"echo verify-boom & exit 1\"";
+#else
+    project.verify_command = "sh -c \"echo verify-boom; exit 1\"";
+#endif
+    auto collected = chaos::collect_job_result(repo, job, project, "wave1", "", false);
+    REQUIRE(collected.ok());
+    CHECK(collected.value().status == chaos::JobStatus::NeedsMerge);
+    CHECK(collected.value().error.find("verify failed") != std::string::npos);
+    CHECK(collected.value().error.find("verify-boom") != std::string::npos);
+    auto log = chaos::read_text_file(dir.path / "verify.log");
+    REQUIRE(log.ok());
+    CHECK(log.value().find("verify command:") != std::string::npos);
+    CHECK(log.value().find("verify-boom") != std::string::npos);
+    (void)chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "worktree", "remove", "--force", chaos::path_to_utf8(worktree)}, nullptr, true);
+}
+
+TEST_CASE("lagoon verify promotes needs_merge jobs that pass") {
+    if (!chaos::which_cmd("git")) {
+        return;
+    }
+    TempDir dir;
+    chaos::set_env_var("LAGOON_HOME", chaos::path_to_utf8(dir.path / "home").c_str());
+    const auto repo = dir.path / "primary";
+    REQUIRE(init_repo(repo));
+    const auto git = *chaos::which_cmd("git");
+    write_slice_checker(repo);
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "add", "tools"}, nullptr, true).ok());
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "-c", "commit.gpgsign=false", "commit", "-m", "checker"}, nullptr, true).ok());
+    const auto worktree = dir.path / "wt";
+    REQUIRE(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "worktree", "add", "--detach", chaos::path_to_utf8(worktree)}, nullptr, true).ok());
+    std::filesystem::create_directories(worktree / "src" / "adv");
+    REQUIRE(chaos::write_text_file(worktree / "src" / "adv" / "adv_80010000.c", "int small(void) { return 1; }\n").ok());
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(worktree), "add", "src/adv/adv_80010000.c"}, nullptr, true).ok());
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(worktree), "-c", "commit.gpgsign=false", "commit", "-m", "match"}, nullptr, true).ok());
+    auto head = chaos::git_rev_parse(worktree, "HEAD");
+    REQUIRE(head.ok());
+
+    chaos::RunState state;
+    state.tag = "wave1";
+    state.checkout = chaos::path_to_utf8(repo);
+    state.status = "finished";
+    chaos::QueueJob job;
+    job.id = "job-0001";
+    job.function_ids = {"ADV.BIN:0x80010000"};
+    job.function = "small";
+    job.module = "ADV.BIN";
+    job.addr = 0x80010000;
+    job.status = chaos::JobStatus::NeedsMerge;
+    job.commit = head.value();
+    job.worktree = chaos::path_to_utf8(worktree);
+    job.branch = "lagoon/wave1/ADV.BIN-0x80010000";
+    job.log_path = chaos::path_to_utf8(dir.path / "job-0001.log");
+    job.error = "verify failed";
+    state.jobs.push_back(job);
+    REQUIRE(chaos::save_run_state(state).ok());
+
+    chaos::ProjectConfig project;
+#ifdef _WIN32
+    project.verify_command = "tools/check.cmd {slice} --verify";
+#else
+    project.verify_command = "tools/check.sh {slice} --verify";
+#endif
+    auto verified = chaos::reverify_needs_merge_jobs(repo, "wave1", project);
+    REQUIRE(verified.ok());
+    REQUIRE(verified.value().matched.size() == 1);
+    CHECK(verified.value().matched.front() == "job-0001");
+    auto loaded = chaos::load_run_state(repo, "wave1");
+    REQUIRE(loaded.ok());
+    CHECK(loaded.value().jobs.front().status == chaos::JobStatus::Matched);
+    CHECK(std::filesystem::is_directory(worktree));
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "rev-parse", "--verify", "HEAD"}, nullptr, true).ok());
+    chaos::unset_env_var("LAGOON_HOME");
+    (void)chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "worktree", "remove", "--force", chaos::path_to_utf8(worktree)}, nullptr, true);
+}
+
+TEST_CASE("branch file scan learns ids when enabled and caches by tip sha") {
+    if (!chaos::which_cmd("git")) {
+        return;
+    }
+    TempDir dir;
+    chaos::set_env_var("LAGOON_HOME", chaos::path_to_utf8(dir.path / "home").c_str());
+    std::filesystem::create_directories(dir.path / "home");
+    const auto repo = dir.path / "primary";
+    REQUIRE(init_repo(repo));
+    const auto git = *chaos::which_cmd("git");
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "checkout", "-b", "grok/job/g0337-dng"}, nullptr, true).ok());
+    std::filesystem::create_directories(repo / "src" / "dng");
+    REQUIRE(chaos::write_text_file(repo / "src" / "dng" / "dng_80068E94.c", "int dng_fn(void) { return 1; }\n").ok());
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "add", "src/dng/dng_80068E94.c"}, nullptr, true).ok());
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "-c", "commit.gpgsign=false", "commit", "-m", "match dng"}, nullptr, true).ok());
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "checkout", "-"}, nullptr, true).ok());
+    std::vector<chaos::ChaosFunction> functions = {
+        fn("DNG.BIN:0x80068E94", "DNG.BIN", "dng_fn", 0x80068E94, 16, false),
+    };
+    REQUIRE(chaos::write_text_file(dir.path / "home" / "config.toml", "queue_branch_prefixes = [\"grok\"]\nqueue_branch_scan_files = false\n").ok());
+    auto skipped_off = chaos::collect_skip_function_ids(repo, nullptr, functions);
+    CHECK(skipped_off.find("DNG.BIN:0x80068E94") == skipped_off.end());
+    REQUIRE(chaos::write_text_file(dir.path / "home" / "config.toml", "queue_branch_prefixes = [\"grok\"]\nqueue_branch_scan_files = true\n").ok());
+    auto skipped_on = chaos::collect_skip_function_ids(repo, nullptr, functions);
+    CHECK(skipped_on.find("DNG.BIN:0x80068E94") != skipped_on.end());
+    auto cache = chaos::read_text_file(repo / ".lagoon-worktrees" / "branch-scan-cache.json");
+    REQUIRE(cache.ok());
+    CHECK(cache.value().find("dng:0x80068e94") != std::string::npos);
+    auto skipped_cached = chaos::collect_skip_function_ids(repo, nullptr, functions);
+    CHECK(skipped_cached.find("DNG.BIN:0x80068E94") != skipped_cached.end());
     chaos::unset_env_var("LAGOON_HOME");
 }

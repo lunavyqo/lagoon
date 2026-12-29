@@ -61,6 +61,9 @@ struct CommandOutput {
 [[nodiscard]] CommandOutput run_command(const std::filesystem::path& program, const std::vector<std::string>& args,
                                         const std::filesystem::path* cwd, bool quiet);
 [[nodiscard]] CommandOutput run_shell_command(std::string_view command, const std::filesystem::path* cwd, bool quiet = false);
+[[nodiscard]] std::vector<std::string> split_command_argv(std::string_view command);
+[[nodiscard]] bool command_needs_shell(std::string_view command);
+[[nodiscard]] std::string quote_command_arg(std::string_view arg);
 
 [[nodiscard]] std::optional<std::filesystem::path> which_cmd(std::string_view name);
 

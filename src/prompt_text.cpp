@@ -61,7 +61,9 @@ std::string prompt_section(const ProjectConfig& project, const ChaosFunction& fu
                     format_u64(function.size) + " bytes");
     if (project.verify_command) {
         lines.emplace_back("VERIFY every attempt:");
-        lines.push_back("  " + fill_template(*project.verify_command, project, function));
+        const auto* root = options.context_cwd ? &*options.context_cwd : (options.local_repo ? &*options.local_repo : nullptr);
+        const std::string slice = resolve_slice_source(root, function);
+        lines.push_back("  " + fill_verify_command(*project.verify_command, project, function, slice));
     }
     if (function.sibling) {
         lines.push_back("CLOSEST MATCHED SIBLING (opcode similarity " + sim_text(function.sim) + "): src/" + *function.sibling +

@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Queue verify placeholders and shell redirection** — `verifyCommand` now
+  substitutes `<slice.c>` / `{slice}` and the other prompt placeholders before
+  it runs. The filled command is spawned as argv, so `cmd.exe` does not treat
+  `<slice.c>` as input redirection. A failed verify records the exact command
+  and output tail in the job log and status. `lagoon verify --tag` re-runs
+  verify for `needs_merge` jobs that have a commit and marks a passing job
+  `matched` without deleting branches or worktrees.
+
+### Added
+
+- **`queue_branch_scan_files`** — optional, default false. When a prefixed
+  branch name has no address, Lagoon can read slice files the branch added and
+  cache the derived ids by tip sha.
+
+### Fixed
+
 - **Headless OpenCode `run` subcommand** — `opencode_extra_args` that already
   start with `run` no longer drop the subcommand. Headless launch always emits
   `opencode run` once, so `-m` is not passed to the top-level OpenCode command.
