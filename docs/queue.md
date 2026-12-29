@@ -38,6 +38,8 @@ lagoon run --parallel 4 --priority smallest --modules ADV.BIN,BTLP.BIN --dry-run
 Put model flags in the matching `*_extra_args` list, for example
 `opencode_extra_args = ["-m", "opencode-go/hy4-flash#high"]` or
 `grok_extra_args = ["-m", "grok-4.7", "--reasoning-effort", "xhigh"]`.
+A leading `run` in `opencode_extra_args` is fine: headless launch always
+invokes `opencode run` once, then the remaining extras.
 
 `--tabs` keeps the old new-tab launch. Prefer headless for queue supervision:
 tab launches are not pid-tracked. A tab job is collected when its worktree has
@@ -53,7 +55,11 @@ A function is eligible when it is unmatched in the atlas, not claims-locked,
 and not already held by this run or a previous run. Held means queued, running,
 matched, or `needs_merge`. Failed and timeout jobs are skipped for the rest of
 the current run and become eligible again on a later fresh `lagoon run`.
-Lagoon also skips ids recorded on local `lagoon/<tag>/…` branches.
+Lagoon also skips ids recorded on local branches whose prefix is listed in
+`queue_branch_prefixes` (default `lagoon`). Branch leaves may use the atlas
+module (`MOVIE.EXE-0x80090A2C`), a short name (`movie-0x80090A2C`), or hex
+without `0x` (`end-80093950`). Short names match atlas modules
+case-insensitively.
 
 Filters: `--modules`, `--exclude-modules`, `--exclude-id` (repeatable),
 `--priority smallest|biggest|nearly|scaffolded` (default `smallest`),
@@ -71,7 +77,14 @@ lagoon stop --tag wave1 --now      # kill running agents
 lagoon run --resume --tag wave1    # continue after a reboot or hard shutdown
 lagoon clean                       # prune finished worktrees
 lagoon clean --dry-run --json
+lagoon release --tag wave1 --status needs_merge --json
+lagoon release --tag wave1 --id 'MOVIE.EXE:0x80090A2C' --json
+lagoon run --retry-failed --tag wave2 --detach --json
 ```
+
+`lagoon release` clears holds so those functions can be selected again. It does
+not delete branches or worktrees. `--retry-failed` ignores `needs_merge` and
+failed holds while selecting.
 
 State lives at `<checkout>/.lagoon-worktrees/runs/<tag>/state.json`. Each job
 records id, function ids, agent, model, worktree, branch, pid, status
@@ -87,6 +100,12 @@ When a job worktree has new commits, Lagoon creates
 deleted. Lagoon never force-pushes, and it pushes only when `--push` is set.
 Worktree links (`extracted`, `build`, or `worktreeLinks`), copied local files,
 and `.grok/` do not count as uncommitted match work.
+Lagoon snapshots the prepared slice before the agent starts. An exit with no
+new commit and no changes beyond that snapshot is `failed`, including a quick
+nonzero crash. Extra uncommitted edits with no commit stay `needs_merge`.
+
+If the first `--fail-fast` jobs (default 3) all fail within 60 seconds with the
+same error, the run pauses and `lagoon status` prints the log tail.
 
 `--integrate-branch NAME` cherry-picks those commits onto `NAME` in a dedicated
 integrate worktree. If `verifyCommand` is set in `tools/lagoon.config.json` (or

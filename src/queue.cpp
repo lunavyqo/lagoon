@@ -83,8 +83,10 @@ nlohmann::json job_to_json(const QueueJob& job) {
                           {"promptPath", job.prompt_path},
                           {"commit", job.commit},
                           {"startSha", job.start_sha},
+                          {"baseline", job.baseline},
                           {"error", job.error},
-                          {"exitCode", job.exit_code}};
+                          {"exitCode", job.exit_code},
+                          {"released", job.released}};
     if (job.started_at != 0) {
         out["startedAtIso"] = iso_utc_from_ms(job.started_at);
     }
@@ -119,15 +121,23 @@ QueueJob job_from_json(const nlohmann::json& object) {
     job.prompt_path = object.value("promptPath", "");
     job.commit = object.value("commit", "");
     job.start_sha = object.value("startSha", "");
+    job.baseline = object.value("baseline", "");
     job.error = object.value("error", "");
     job.exit_code = object.value("exitCode", 0);
+    job.released = object.value("released", false);
     return job;
 }
 
-void add_ids_from_state(const RunState& state, std::unordered_set<std::string>& skip, bool include_failed) {
+void add_ids_from_state(const RunState& state, std::unordered_set<std::string>& skip, bool include_failed, bool retry_failed) {
     for (const auto& job : state.jobs) {
+        if (job.released) {
+            continue;
+        }
         const bool hold = job_status_holds_function(job.status);
         const bool failed = job.status == JobStatus::Failed || job.status == JobStatus::Timeout;
+        if (retry_failed && (job.status == JobStatus::NeedsMerge || failed)) {
+            continue;
+        }
         if (!hold && !(include_failed && failed)) {
             continue;
         }
@@ -138,24 +148,82 @@ void add_ids_from_state(const RunState& state, std::unordered_set<std::string>& 
     }
 }
 
-std::optional<std::string> parse_branch_function_id(std::string_view branch) {
+bool parse_hex_addr(std::string_view text, std::uint64_t& addr) {
+    std::string raw = ascii_lower(trim_copy(text));
+    if (starts_with(raw, "0x")) {
+        raw = raw.substr(2);
+    }
+    if (raw.empty()) {
+        return false;
+    }
+    for (char ch : raw) {
+        if (!std::isxdigit(static_cast<unsigned char>(ch))) {
+            return false;
+        }
+    }
+    try {
+        addr = std::stoull(raw, nullptr, 16);
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+
+std::optional<std::pair<std::string, std::uint64_t>> parse_branch_leaf(std::string_view branch) {
     const std::string text(branch);
     const auto slash = text.rfind('/');
-    const std::string leaf = slash == std::string::npos ? text : text.substr(slash + 1);
-    const auto marker = leaf.rfind("-0x");
-    if (marker == std::string::npos) {
+    std::string leaf = slash == std::string::npos ? text : text.substr(slash + 1);
+    const auto batch = leaf.rfind("-b");
+    if (batch != std::string::npos && batch + 2 < leaf.size()) {
+        bool digits = true;
+        for (std::size_t index = batch + 2; index < leaf.size(); ++index) {
+            if (!std::isdigit(static_cast<unsigned char>(leaf[index]))) {
+                digits = false;
+                break;
+            }
+        }
+        if (digits) {
+            leaf = leaf.substr(0, batch);
+        }
+    }
+    const std::string lower = ascii_lower(leaf);
+    auto marker = lower.rfind("-0x");
+    std::string module;
+    std::string addr_text;
+    if (marker != std::string::npos) {
+        module = leaf.substr(0, marker);
+        addr_text = leaf.substr(marker + 1);
+    } else {
+        const auto dash = leaf.rfind('-');
+        if (dash == std::string::npos || dash == 0 || dash + 1 >= leaf.size()) {
+            return std::nullopt;
+        }
+        module = leaf.substr(0, dash);
+        addr_text = leaf.substr(dash + 1);
+    }
+    std::uint64_t addr = 0;
+    if (module.empty() || !parse_hex_addr(addr_text, addr)) {
         return std::nullopt;
     }
-    std::string module = leaf.substr(0, marker);
-    std::string addr = leaf.substr(marker + 1);
-    const auto batch = addr.find("-b");
-    if (batch != std::string::npos) {
-        addr = addr.substr(0, batch);
+    return std::make_pair(module, addr);
+}
+
+void insert_branch_skip_ids(const std::pair<std::string, std::uint64_t>& parsed, const std::vector<ChaosFunction>& functions,
+                            std::unordered_set<std::string>& skip) {
+    const std::string token = ascii_lower(parsed.first);
+    const std::string hex = format_hex(parsed.second);
+    skip.insert(parsed.first + ":0x" + hex);
+    skip.insert(token + ":0x" + hex);
+    for (const auto& function : functions) {
+        if (function.addr != parsed.second) {
+            continue;
+        }
+        const std::string module = ascii_lower(function.module);
+        if (module == token || module_short_name(function.module) == token) {
+            skip.insert(function.id);
+            skip.insert(function.module + ":0x" + hex);
+        }
     }
-    if (module.empty() || addr.size() < 3) {
-        return std::nullopt;
-    }
-    return module + ":" + addr;
 }
 
 bool commits_are_saved(const std::filesystem::path& checkout, const std::filesystem::path& worktree) {
@@ -588,6 +656,8 @@ std::string run_state_to_json(const RunState& state) {
                           {"startedAt", state.started_at},
                           {"updatedAt", state.updated_at},
                           {"supervisorPid", state.supervisor_pid},
+                          {"failFast", state.fail_fast},
+                          {"pauseReason", state.pause_reason},
                           {"queueHead", state.queue_head},
                           {"counts",
                            {{"queued", counts.queued},
@@ -647,6 +717,8 @@ Result<RunState> run_state_from_json(std::string_view text) {
         state.started_at = parsed.value("startedAt", static_cast<std::uint64_t>(0));
         state.updated_at = parsed.value("updatedAt", static_cast<std::uint64_t>(0));
         state.supervisor_pid = parsed.value("supervisorPid", static_cast<std::uint64_t>(0));
+        state.fail_fast = parsed.value("failFast", 3);
+        state.pause_reason = parsed.value("pauseReason", "");
         if (parsed.contains("queueHead") && parsed.at("queueHead").is_array()) {
             for (const auto& item : parsed.at("queueHead")) {
                 if (item.is_string()) {
@@ -688,7 +760,11 @@ std::string status_to_json(const RunState& state, std::uint64_t now_ms) {
             matched.push_back(&job);
         }
         if (!job.error.empty()) {
-            errors.push_back({{"id", job.id}, {"status", job_status_str(job.status)}, {"error", job.error}});
+            nlohmann::json row = {{"id", job.id}, {"status", job_status_str(job.status)}, {"error", job.error}};
+            if (!job.log_path.empty() && (job.status == JobStatus::Failed || job.status == JobStatus::Timeout || job.status == JobStatus::NeedsMerge)) {
+                row["logTail"] = log_tail(path_from_utf8(job.log_path), 20);
+            }
+            errors.push_back(std::move(row));
         }
         if (job.status == JobStatus::Queued && queue_head.size() < 8) {
             queue_head.push_back({{"id", job.id}, {"ids", job.function_ids}, {"function", job.function}});
@@ -732,6 +808,7 @@ std::string status_to_json(const RunState& state, std::uint64_t now_ms) {
                           {"recentMatches", std::move(recent)},
                           {"queueHead", std::move(queue_head)},
                           {"errors", std::move(errors)},
+                          {"pauseReason", state.pause_reason},
                           {"statePath", path_to_utf8(run_state_path(path_from_utf8(state.checkout), state.tag))}};
     return json_escape_dump(out);
 }
@@ -761,6 +838,25 @@ std::string format_status_text(const RunState& state, std::uint64_t now_ms) {
     out << "timeout:    " << counts.timeout << "\n";
     out << "needs_merge:" << counts.needs_merge << "\n";
     out << "queued:     " << counts.queued << "\n";
+    if (!state.pause_reason.empty()) {
+        out << "pause:      " << state.pause_reason << "\n";
+    }
+    for (const auto& job : state.jobs) {
+        if (job.status != JobStatus::Failed && job.status != JobStatus::Timeout) {
+            continue;
+        }
+        if (job.log_path.empty()) {
+            continue;
+        }
+        const std::string tail = log_tail(path_from_utf8(job.log_path), 12);
+        if (tail.empty()) {
+            continue;
+        }
+        out << "log " << job.id << ":\n" << tail;
+        if (tail.back() != '\n') {
+            out << "\n";
+        }
+    }
     for (const auto& job : state.jobs) {
         if (job.status != JobStatus::Running) {
             continue;
@@ -780,14 +876,39 @@ std::string format_jobs_text(const RunState& state) {
     return out.str();
 }
 
-std::unordered_set<std::string> collect_skip_function_ids(const std::filesystem::path& checkout, const RunState* current) {
+std::string module_short_name(std::string_view module) {
+    std::string text = ascii_lower(std::string(module));
+    const auto dot = text.find('.');
+    if (dot != std::string::npos) {
+        text = text.substr(0, dot);
+    }
+    return text;
+}
+
+std::optional<std::pair<std::string, std::uint64_t>> parse_branch_module_addr(std::string_view branch) { return parse_branch_leaf(branch); }
+
+std::vector<std::string> configured_branch_prefixes() {
+    auto prefixes = load_user_config(chaos_home() / "config.toml").queue_branch_prefixes;
+    if (prefixes.empty()) {
+        prefixes.emplace_back("lagoon");
+    }
+    return prefixes;
+}
+
+std::unordered_set<std::string> collect_skip_function_ids(const std::filesystem::path& checkout, const RunState* current,
+                                                         const std::vector<ChaosFunction>& functions, bool retry_failed) {
     std::unordered_set<std::string> skip;
     if (current != nullptr) {
-        add_ids_from_state(*current, skip, false);
-        for (const auto& job : current->jobs) {
-            if (job.status == JobStatus::Failed || job.status == JobStatus::Timeout) {
-                for (const auto& id : job.function_ids) {
-                    skip.insert(id);
+        add_ids_from_state(*current, skip, false, retry_failed);
+        if (!retry_failed) {
+            for (const auto& job : current->jobs) {
+                if (job.released) {
+                    continue;
+                }
+                if (job.status == JobStatus::Failed || job.status == JobStatus::Timeout) {
+                    for (const auto& id : job.function_ids) {
+                        skip.insert(id);
+                    }
                 }
             }
         }
@@ -795,7 +916,6 @@ std::unordered_set<std::string> collect_skip_function_ids(const std::filesystem:
     std::error_code error;
     if (std::filesystem::is_directory(runs_root(checkout), error)) {
         for (const auto& entry : std::filesystem::directory_iterator(runs_root(checkout), error)) {
-            const auto state_path = entry.path() / "state.json";
             auto loaded = load_run_state(checkout, path_to_utf8(entry.path().filename()));
             if (!loaded) {
                 continue;
@@ -803,11 +923,18 @@ std::unordered_set<std::string> collect_skip_function_ids(const std::filesystem:
             if (current != nullptr && loaded.value().tag == current->tag) {
                 continue;
             }
-            add_ids_from_state(loaded.value(), skip, false);
+            add_ids_from_state(loaded.value(), skip, false, retry_failed);
         }
     }
-    const auto branches = git(checkout, {"for-each-ref", "--format=%(refname:short)", "refs/heads/lagoon"});
-    if (branches.ok()) {
+    for (const auto& prefix : configured_branch_prefixes()) {
+        const std::string clean = trim_copy(prefix);
+        if (clean.empty()) {
+            continue;
+        }
+        const auto branches = git(checkout, {"for-each-ref", "--format=%(refname:short)", "refs/heads/" + clean});
+        if (!branches.ok()) {
+            continue;
+        }
         std::istringstream in(branches.out);
         std::string line;
         while (std::getline(in, line)) {
@@ -815,8 +942,8 @@ std::unordered_set<std::string> collect_skip_function_ids(const std::filesystem:
             if (line.empty()) {
                 continue;
             }
-            if (const auto id = parse_branch_function_id(line)) {
-                skip.insert(*id);
+            if (const auto parsed = parse_branch_leaf(line)) {
+                insert_branch_skip_ids(*parsed, functions, skip);
             }
         }
     }
@@ -1029,8 +1156,17 @@ Result<CollectResult> collect_job_result(const std::filesystem::path& checkout, 
         return result;
     }
     if (commits.value().empty()) {
-        result.status = result.dirty ? JobStatus::NeedsMerge : JobStatus::Failed;
-        result.error = result.dirty ? "uncommitted changes and no new commits" : "no new commits";
+        const std::string current = snapshot_worktree_baseline(worktree, ignores);
+        const bool unchanged = !job.baseline.empty() && current == job.baseline;
+        const std::uint64_t elapsed = job.started_at != 0 && job.ended_at >= job.started_at ? job.ended_at - job.started_at : 0;
+        const bool quick_fail = job.exit_code != 0 && elapsed > 0 && elapsed <= queue_quick_fail_ms && unchanged;
+        if (unchanged || quick_fail || !result.dirty) {
+            result.status = JobStatus::Failed;
+            result.error = unchanged || quick_fail ? "no new commits and no changes beyond the prepared slice" : "no new commits";
+            return result;
+        }
+        result.status = JobStatus::NeedsMerge;
+        result.error = "uncommitted changes and no new commits";
         return result;
     }
     auto head = git_rev_parse(worktree, "HEAD");
@@ -1210,6 +1346,71 @@ Result<CleanReport> clean_finished_worktrees(const std::filesystem::path& checko
         }
     }
     (void)git(checkout, {"worktree", "prune"});
+    return report;
+}
+
+std::string log_tail(const std::filesystem::path& path, std::size_t lines) {
+    auto text = read_text_file_retry(path);
+    if (!text || text.value().empty() || lines == 0) {
+        return {};
+    }
+    std::vector<std::string> rows;
+    std::istringstream in(text.value());
+    std::string line;
+    while (std::getline(in, line)) {
+        rows.push_back(line);
+    }
+    const std::size_t start = rows.size() > lines ? rows.size() - lines : 0;
+    std::string out;
+    for (std::size_t index = start; index < rows.size(); ++index) {
+        out += rows[index];
+        out.push_back('\n');
+    }
+    return out;
+}
+
+Result<ReleaseReport> release_held_jobs(const std::filesystem::path& checkout, std::string_view tag, std::string_view status,
+                                        const std::vector<std::string>& ids) {
+    auto loaded = load_run_state(checkout, tag);
+    if (!loaded) {
+        return Result<ReleaseReport>::failure(loaded.message());
+    }
+    RunState state = std::move(loaded.value());
+    if (state.supervisor_pid != 0 && process_is_running(state.supervisor_pid)) {
+        return Result<ReleaseReport>::failure("run " + state.tag + " is still active; stop it before releasing held functions");
+    }
+    const std::string want = status.empty() ? "needs_merge" : ascii_lower(trim_copy(status));
+    const auto parsed = parse_job_status(want);
+    if (!parsed && want != "all") {
+        return Result<ReleaseReport>::failure("unknown --status: " + std::string(status));
+    }
+    std::unordered_set<std::string> wanted(ids.begin(), ids.end());
+    ReleaseReport report;
+    for (auto& job : state.jobs) {
+        const bool id_match = wanted.empty() || wanted.find(job.id) != wanted.end() ||
+                              std::any_of(job.function_ids.begin(), job.function_ids.end(), [&](const std::string& id) { return wanted.find(id) != wanted.end(); });
+        const bool status_match = want == "all" || (parsed && job.status == *parsed);
+        if (!id_match || (!wanted.empty() && !ids.empty() && !status.empty() && !status_match) || (wanted.empty() && !status_match)) {
+            report.kept.push_back(job.id);
+            continue;
+        }
+        if (job.status == JobStatus::Running || job.status == JobStatus::Queued) {
+            report.kept.push_back(job.id);
+            continue;
+        }
+        job.released = true;
+        if (job.status == JobStatus::NeedsMerge) {
+            job.status = JobStatus::Failed;
+        }
+        if (job.error.empty()) {
+            job.error = "released";
+        }
+        report.released.push_back(job.id);
+    }
+    auto saved = save_run_state(state);
+    if (!saved) {
+        return Result<ReleaseReport>::failure(saved.message());
+    }
     return report;
 }
 

@@ -24,6 +24,7 @@ TEST_CASE("cli help lists launch and query commands") {
     CHECK(help.out.find("run") != std::string::npos);
     CHECK(help.out.find("status") != std::string::npos);
     CHECK(help.out.find("stop") != std::string::npos);
+    CHECK(help.out.find("release") != std::string::npos);
 }
 
 TEST_CASE("cli agents json lists grok") {

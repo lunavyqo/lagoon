@@ -930,6 +930,124 @@ Result<void> apply_worktree_copies(const std::filesystem::path& primary, const s
     return Result<void>::success();
 }
 
+namespace {
+
+std::string fnv1a_hex(std::string_view text) {
+    std::uint64_t hash = 14695981039346656037ULL;
+    for (char raw : text) {
+        hash ^= static_cast<unsigned char>(raw);
+        hash *= 1099511628211ULL;
+    }
+    std::ostringstream out;
+    out << std::hex << hash;
+    return out.str();
+}
+
+std::string hash_path(const std::filesystem::path& path) {
+    std::error_code error;
+    if (std::filesystem::is_symlink(path, error)) {
+        const auto target = std::filesystem::read_symlink(path, error);
+        return error ? "symlink" : "symlink:" + path_to_utf8(target);
+    }
+    if (std::filesystem::is_directory(path, error)) {
+        std::string joined;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(path, error)) {
+            if (!entry.is_regular_file()) {
+                continue;
+            }
+            joined += path_to_utf8(entry.path().lexically_relative(path));
+            joined.push_back('\n');
+            if (auto text = read_text_file(entry.path())) {
+                joined += text.value();
+            }
+            joined.push_back('\n');
+        }
+        return "dir:" + fnv1a_hex(joined);
+    }
+    if (!std::filesystem::exists(path, error)) {
+        return "missing";
+    }
+    auto text = read_text_file(path);
+    if (!text) {
+        return "unreadable";
+    }
+    return fnv1a_hex(text.value());
+}
+
+std::string porcelain_rel_path(std::string line) {
+    line = trim_copy(std::move(line));
+    if (line.size() < 4) {
+        return line;
+    }
+    std::string path = trim_copy(line.substr(3));
+    const auto arrow = path.find(" -> ");
+    if (arrow != std::string::npos) {
+        path = trim_copy(path.substr(arrow + 4));
+    }
+    if (path.size() >= 2 && path.front() == '"' && path.back() == '"') {
+        path = path.substr(1, path.size() - 2);
+    }
+    for (char& ch : path) {
+        if (ch == '\\') {
+            ch = '/';
+        }
+    }
+    while (!path.empty() && path.back() == '/') {
+        path.pop_back();
+    }
+    return path;
+}
+
+bool baseline_path_ignored(std::string_view path, const std::vector<std::string>& ignore_paths) {
+    for (auto ignore : ignore_paths) {
+        ignore = trim_copy(ignore);
+        for (char& ch : ignore) {
+            if (ch == '\\') {
+                ch = '/';
+            }
+        }
+        while (!ignore.empty() && ignore.back() == '/') {
+            ignore.pop_back();
+        }
+        if (ignore.empty()) {
+            continue;
+        }
+        if (path == ignore || starts_with(std::string(path), ignore + "/")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+std::string snapshot_worktree_baseline(const std::filesystem::path& worktree, const std::vector<std::string>& ignore_paths) {
+    const auto ran = run_command(git_program(), {"-C", path_to_utf8(worktree), "status", "--porcelain", "-uall"}, nullptr, false);
+    if (!ran.ok()) {
+        return {};
+    }
+    std::vector<std::string> rows;
+    std::istringstream in(ran.out);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (trim_copy(line).empty()) {
+            continue;
+        }
+        const std::string rel = porcelain_rel_path(line);
+        if (rel.empty() || baseline_path_ignored(rel, ignore_paths)) {
+            continue;
+        }
+        rows.push_back(rel + "\t" + hash_path(worktree / path_from_utf8(rel)));
+    }
+    std::sort(rows.begin(), rows.end());
+    std::string out;
+    for (const auto& row : rows) {
+        out += row;
+        out.push_back('\n');
+    }
+    return out;
+}
+
 std::optional<std::filesystem::path> resolve_repo_cwd(const std::string* profile_local_repo, const std::string* config_default_repo, const std::string* load_input,
                                                       const std::filesystem::path* source_path) {
     for (const std::string* candidate : {profile_local_repo, config_default_repo}) {
@@ -1087,15 +1205,13 @@ AgentInvoke agent_invoke(AgentKind agent, const std::filesystem::path& bin, cons
     if (agent == AgentKind::OpenCode) {
         std::vector<std::string> extras = extra_args;
         if (headless) {
-            if (!extra_has_prefix_token(extras, "run")) {
-                invoke.args.emplace_back("run");
+            invoke.args.emplace_back("run");
+            if (extra_has_prefix_token(extras, "run")) {
+                extras.erase(extras.begin());
             }
         }
         if (!arg_present(extra_args, "--auto")) {
             invoke.args.emplace_back("--auto");
-        }
-        if (extra_has_prefix_token(extras, "run")) {
-            extras.erase(extras.begin());
         }
         invoke.args.insert(invoke.args.end(), extras.begin(), extras.end());
         if (headless) {
@@ -1443,6 +1559,20 @@ Result<LaunchReport> launch_agent_with_options(const LaunchOptions& options) {
     if (!prompt_path) {
         return Result<LaunchReport>::failure(prompt_path.message());
     }
+    std::string baseline;
+    if (effective) {
+        std::vector<std::string> ignores = {".grok", ".lagoon-worktrees"};
+        if (resolved_project.worktree_links) {
+            ignores.insert(ignores.end(), resolved_project.worktree_links->begin(), resolved_project.worktree_links->end());
+        } else {
+            ignores.emplace_back("extracted");
+            ignores.emplace_back("build");
+        }
+        for (const auto& copy : configured_worktree_copies(preamble_primary != nullptr ? *preamble_primary : *effective)) {
+            ignores.push_back(copy);
+        }
+        baseline = snapshot_worktree_baseline(*effective, ignores);
+    }
     std::string terminal = "dry-run";
     std::uint64_t pid = 0;
     std::filesystem::path log_path = options.log_path;
@@ -1493,6 +1623,7 @@ Result<LaunchReport> launch_agent_with_options(const LaunchOptions& options) {
     report.bin = agent_bin;
     report.pid = pid;
     report.log_path = log_path;
+    report.baseline = std::move(baseline);
     report.headless = options.headless;
     return report;
 }

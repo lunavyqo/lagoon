@@ -5,6 +5,8 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+
 TEST_CASE("agent command lines") {
     CHECK(chaos::parse_grok_launch_mode("run") == chaos::GrokLaunchMode::Run);
     CHECK(chaos::parse_grok_launch_mode("interactive") == chaos::GrokLaunchMode::Interactive);
@@ -52,6 +54,37 @@ TEST_CASE("agent command lines") {
     const auto opencode = chaos::agent_shell_command(chaos::AgentKind::OpenCode, chaos::path_from_utf8("/usr/bin/opencode"), prompt, &cwd, {}, chaos::GrokLaunchMode::Interactive);
     CHECK(opencode.find("--auto") != std::string::npos);
     CHECK(opencode.find("--prompt ") != std::string::npos);
+
+    const auto boot = chaos::bootstrap_message(prompt);
+    const auto headless_plain = chaos::agent_invoke(chaos::AgentKind::OpenCode, chaos::path_from_utf8("/usr/bin/opencode"), prompt, &cwd, {},
+                                                    chaos::GrokLaunchMode::Run);
+    REQUIRE(headless_plain.args.size() >= 3);
+    CHECK(headless_plain.args[0] == "run");
+    CHECK(headless_plain.args[1] == "--auto");
+    CHECK(headless_plain.args.back() == boot);
+    CHECK(std::count(headless_plain.args.begin(), headless_plain.args.end(), "run") == 1);
+
+    const std::vector<std::string> extras_with_run = {"run", "--auto", "-m", "opencode-go/hy4-flash#high", "--"};
+    const auto headless_run = chaos::agent_invoke(chaos::AgentKind::OpenCode, chaos::path_from_utf8("/usr/bin/opencode"), prompt, &cwd, extras_with_run,
+                                                  chaos::GrokLaunchMode::Run);
+    REQUIRE(headless_run.args.size() >= 6);
+    CHECK(headless_run.args[0] == "run");
+    CHECK(headless_run.args[1] == "--auto");
+    CHECK(headless_run.args[2] == "-m");
+    CHECK(headless_run.args[3] == "opencode-go/hy4-flash#high");
+    CHECK(headless_run.args[4] == "--");
+    CHECK(headless_run.args.back() == boot);
+    CHECK(std::count(headless_run.args.begin(), headless_run.args.end(), "run") == 1);
+    CHECK(std::count(headless_run.args.begin(), headless_run.args.end(), "--auto") == 1);
+
+    const std::vector<std::string> extras_no_run = {"--auto", "-m", "opencode-go/hy4-flash#high"};
+    const auto headless_model = chaos::agent_invoke(chaos::AgentKind::OpenCode, chaos::path_from_utf8("/usr/bin/opencode"), prompt, &cwd, extras_no_run,
+                                                    chaos::GrokLaunchMode::Run);
+    REQUIRE(headless_model.args.size() >= 5);
+    CHECK(headless_model.args[0] == "run");
+    CHECK(headless_model.args[1] == "--auto");
+    CHECK(headless_model.args[2] == "-m");
+    CHECK(std::count(headless_model.args.begin(), headless_model.args.end(), "--auto") == 1);
 
     const auto ps_opencode = chaos::agent_powershell_script(chaos::AgentKind::OpenCode, chaos::path_from_utf8("C:/Users/me/opencode.cmd"), prompt, &cwd, {},
                                                             chaos::GrokLaunchMode::Interactive);

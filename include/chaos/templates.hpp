@@ -35,6 +35,7 @@ struct UserConfig {
     bool disable_mcp = false;
     std::optional<std::string> grok_terminal;
     std::vector<std::string> worktree_copies;
+    std::vector<std::string> queue_branch_prefixes;
 };
 
 struct UserTemplateFile {

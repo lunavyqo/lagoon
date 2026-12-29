@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Headless OpenCode `run` subcommand** — `opencode_extra_args` that already
+  start with `run` no longer drop the subcommand. Headless launch always emits
+  `opencode run` once, so `-m` is not passed to the top-level OpenCode command.
+- **Prepared slices marked `needs_merge`** — a job that exits with no new commit
+  and no changes beyond the post-slice snapshot is `failed`. Quick nonzero
+  crashes no longer hold the function. `lagoon release` and `lagoon run
+  --retry-failed` clear those holds without deleting branches or worktrees.
+- **Queue branch skip names** — branch leaves may use short module names and
+  hex without `0x`. Scanned prefixes come from `queue_branch_prefixes`.
+
+### Added
+
+- **Queue fail-fast pause** — if the first `--fail-fast` jobs (default 3) fail
+  within 60 seconds with the same error, the run pauses and `lagoon status`
+  includes the log tail.
+
 ### Added
 
 - **Queue / batch matching loop** — `lagoon run` (alias `lagoon queue`) keeps

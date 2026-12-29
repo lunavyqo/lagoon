@@ -274,6 +274,101 @@ TEST_CASE("worktree links do not make a matched job dirty") {
     (void)chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "worktree", "remove", "--force", chaos::path_to_utf8(worktree)}, nullptr, true);
 }
 
+TEST_CASE("prepared slice without agent changes is failed, not needs_merge") {
+    if (!chaos::which_cmd("git")) {
+        return;
+    }
+    TempDir dir;
+    const auto repo = dir.path / "primary";
+    REQUIRE(init_repo(repo));
+    const auto git = *chaos::which_cmd("git");
+    const auto worktree = dir.path / "wt";
+    REQUIRE(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "worktree", "add", "--detach", chaos::path_to_utf8(worktree)}, nullptr, true).ok());
+    REQUIRE(chaos::write_text_file(worktree / "build.json", "{}\n").ok());
+    REQUIRE(chaos::write_text_file(worktree / "stub.c", "void stub(void) {}\n").ok());
+    chaos::QueueJob job;
+    job.function_ids = {"MOVIE.EXE:0x80090A2C"};
+    job.function = "movie_fn";
+    job.module = "MOVIE.EXE";
+    job.addr = 0x80090A2C;
+    job.worktree = chaos::path_to_utf8(worktree);
+    job.start_sha = chaos::git_rev_parse(worktree, "HEAD").value();
+    job.baseline = chaos::snapshot_worktree_baseline(worktree, {});
+    job.started_at = chaos::now_millis();
+    job.ended_at = job.started_at + 1000;
+    job.exit_code = 1;
+    chaos::ProjectConfig project;
+    auto collected = chaos::collect_job_result(repo, job, project, "wave1", "", false);
+    REQUIRE(collected.ok());
+    CHECK(collected.value().status == chaos::JobStatus::Failed);
+
+    REQUIRE(chaos::write_text_file(worktree / "stub.c", "void stub(void) { int x = 1; }\n").ok());
+    auto changed = chaos::collect_job_result(repo, job, project, "wave1", "", false);
+    REQUIRE(changed.ok());
+    CHECK(changed.value().status == chaos::JobStatus::NeedsMerge);
+    (void)chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "worktree", "remove", "--force", chaos::path_to_utf8(worktree)}, nullptr, true);
+}
+
+TEST_CASE("release clears needs_merge holds without deleting worktrees") {
+    TempDir dir;
+    chaos::set_env_var("LAGOON_HOME", chaos::path_to_utf8(dir.path / "home").c_str());
+    const auto checkout = dir.path / "checkout";
+    std::filesystem::create_directories(checkout / ".lagoon-worktrees" / "wt");
+    chaos::RunState state;
+    state.tag = "wave1";
+    state.checkout = chaos::path_to_utf8(checkout);
+    state.status = "finished";
+    chaos::QueueJob job;
+    job.id = "job-0001";
+    job.function_ids = {"MOVIE.EXE:0x80090A2C"};
+    job.module = "MOVIE.EXE";
+    job.addr = 0x80090A2C;
+    job.status = chaos::JobStatus::NeedsMerge;
+    job.worktree = chaos::path_to_utf8(checkout / ".lagoon-worktrees" / "wt");
+    state.jobs.push_back(job);
+    REQUIRE(chaos::save_run_state(state).ok());
+    auto before = chaos::collect_skip_function_ids(checkout, nullptr);
+    CHECK(before.find("MOVIE.EXE:0x80090A2C") != before.end());
+    auto released = chaos::release_held_jobs(checkout, "wave1", "needs_merge", {});
+    REQUIRE(released.ok());
+    CHECK(released.value().released.size() == 1);
+    CHECK(std::filesystem::is_directory(checkout / ".lagoon-worktrees" / "wt"));
+    auto after = chaos::collect_skip_function_ids(checkout, nullptr);
+    CHECK(after.find("MOVIE.EXE:0x80090A2C") == after.end());
+    chaos::unset_env_var("LAGOON_HOME");
+}
+
+TEST_CASE("branch skip accepts short module names and extra prefixes") {
+    if (!chaos::which_cmd("git")) {
+        return;
+    }
+    TempDir dir;
+    chaos::set_env_var("LAGOON_HOME", chaos::path_to_utf8(dir.path / "home").c_str());
+    std::filesystem::create_directories(dir.path / "home");
+    REQUIRE(chaos::write_text_file(dir.path / "home" / "config.toml", "queue_branch_prefixes = [\"lagoon\", \"grok\", \"night\", \"match\"]\n").ok());
+    const auto repo = dir.path / "primary";
+    REQUIRE(init_repo(repo));
+    const auto git = *chaos::which_cmd("git");
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "branch", "grok/wave/movie-0x80090A2C"}, nullptr, true).ok());
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "branch", "night/wave/end-80093950"}, nullptr, true).ok());
+    CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "branch", "match/wave/MOVIE.EXE-0x80090A2C"}, nullptr, true).ok());
+    std::vector<chaos::ChaosFunction> functions = {
+        fn("MOVIE.EXE:0x80090A2C", "MOVIE.EXE", "movie_fn", 0x80090A2C, 16, false),
+        fn("END.EXE:0x80093950", "END.EXE", "end_fn", 0x80093950, 16, false),
+    };
+    const auto movie = chaos::parse_branch_module_addr("grok/wave/movie-0x80090A2C");
+    REQUIRE(movie.has_value());
+    CHECK(movie->first == "movie");
+    CHECK(movie->second == 0x80090A2C);
+    const auto end = chaos::parse_branch_module_addr("night/wave/end-80093950");
+    REQUIRE(end.has_value());
+    CHECK(end->second == 0x80093950);
+    const auto skip = chaos::collect_skip_function_ids(repo, nullptr, functions);
+    CHECK(skip.find("MOVIE.EXE:0x80090A2C") != skip.end());
+    CHECK(skip.find("END.EXE:0x80093950") != skip.end());
+    chaos::unset_env_var("LAGOON_HOME");
+}
+
 TEST_CASE("clean keeps worktrees with unsaved commits") {
     if (!chaos::which_cmd("git")) {
         return;
@@ -429,6 +524,62 @@ TEST_CASE("cli run supervises a fake headless agent and saves a branch") {
     CHECK(chaos::run_command(git, {"-C", chaos::path_to_utf8(repo), "rev-parse", "--verify", branch}, nullptr, true).ok());
     const auto shown = chaos::run_command(chaos::path_from_utf8(LAGOON_TEST_BIN), {"status", "--tag", "wave-test", "--json"}, nullptr, false);
     REQUIRE(shown.ok());
+    chaos::unset_env_var("LAGOON_LOCAL_REPO");
+    chaos::unset_env_var("LAGOON_HOME");
+}
+
+TEST_CASE("cli run pauses after repeated quick identical failures") {
+    if (!chaos::which_cmd("git")) {
+        return;
+    }
+    TempDir dir;
+    const auto home = dir.path / "home";
+    const auto repo = dir.path / "decomp";
+    REQUIRE(init_repo(repo));
+    std::filesystem::create_directories(home);
+    const auto fake = dir.path / "fake-grok";
+#ifdef _WIN32
+    REQUIRE(chaos::write_text_file(dir.path / "fake-grok.cmd", "@echo off\r\necho boom\r\nexit /b 1\r\n").ok());
+    const auto bin = dir.path / "fake-grok.cmd";
+#else
+    REQUIRE(chaos::write_text_file(fake, "#!/bin/sh\necho boom\nexit 1\n").ok());
+    std::filesystem::permissions(fake, std::filesystem::perms::owner_all | std::filesystem::perms::group_read | std::filesystem::perms::group_exec);
+    const auto bin = fake;
+#endif
+    std::string grok_bin = chaos::path_to_utf8(bin);
+    std::string escaped;
+    for (char ch : grok_bin) {
+        if (ch == '\\' || ch == '"') {
+            escaped.push_back('\\');
+        }
+        escaped.push_back(ch);
+    }
+    REQUIRE(chaos::write_text_file(home / "config.toml", "grok_bin = \"" + escaped + "\"\n").ok());
+    auto atlas = chaos::read_text_file(chaos::path_from_utf8(LAGOON_TEST_FIXTURE));
+    REQUIRE(atlas.ok());
+    std::string atlas_text = atlas.value();
+    const std::string verify = "\"verifyCommand\": \"verify --func {name} --addr 0x{addrHex} --size 0x{sizeHex}\",";
+    const auto verify_pos = atlas_text.find(verify);
+    REQUIRE(verify_pos != std::string::npos);
+    atlas_text.replace(verify_pos, verify.size(), "");
+    const auto atlas_path = dir.path / "lagoon-db.json";
+    REQUIRE(chaos::write_text_file(atlas_path, atlas_text).ok());
+    chaos::set_env_var("LAGOON_HOME", chaos::path_to_utf8(home).c_str());
+    chaos::set_env_var("LAGOON_LOCAL_REPO", chaos::path_to_utf8(repo).c_str());
+    const auto ran = chaos::run_command(chaos::path_from_utf8(LAGOON_TEST_BIN),
+                                        {"run", "--input", chaos::path_to_utf8(atlas_path), "--agent", "grok", "--parallel", "1", "--priority", "smallest",
+                                         "--fail-fast", "3", "--tag", "fail-fast", "--json"},
+                                        nullptr, false);
+    if (!ran.ok()) {
+        FAIL(ran.err.c_str());
+    }
+    const auto status = nlohmann::json::parse(ran.out);
+    CHECK(status.at("status") == "paused");
+    CHECK(status.at("counts").at("failed") == 3);
+    CHECK(status.at("counts").at("needs_merge") == 0);
+    REQUIRE(status.at("errors").is_array());
+    CHECK_FALSE(status.at("errors").empty());
+    CHECK(status.at("errors").at(0).contains("logTail"));
     chaos::unset_env_var("LAGOON_LOCAL_REPO");
     chaos::unset_env_var("LAGOON_HOME");
 }
