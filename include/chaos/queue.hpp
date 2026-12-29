@@ -45,8 +45,10 @@ struct QueueJob {
     std::string prompt_path;
     std::string commit;
     std::string start_sha;
+    std::string baseline;
     std::string error;
     int exit_code = 0;
+    bool released = false;
 };
 
 struct RunCounts {
@@ -81,6 +83,8 @@ struct RunState {
     std::uint64_t started_at = 0;
     std::uint64_t updated_at = 0;
     std::uint64_t supervisor_pid = 0;
+    int fail_fast = 3;
+    std::string pause_reason;
     std::vector<std::string> queue_head;
     std::vector<QueueJob> jobs;
 };
@@ -105,6 +109,13 @@ struct CleanReport {
     std::vector<std::string> removed;
     std::vector<std::string> kept;
 };
+
+struct ReleaseReport {
+    std::vector<std::string> released;
+    std::vector<std::string> kept;
+};
+
+inline constexpr std::uint64_t queue_quick_fail_ms = 60000;
 
 [[nodiscard]] std::vector<std::string> split_csv(std::string_view text);
 [[nodiscard]] std::optional<std::uint64_t> parse_duration_ms(std::string_view text);
@@ -142,7 +153,11 @@ struct CleanReport {
 [[nodiscard]] std::string format_status_text(const RunState& state, std::uint64_t now_ms);
 [[nodiscard]] std::string format_jobs_text(const RunState& state);
 
-[[nodiscard]] std::unordered_set<std::string> collect_skip_function_ids(const std::filesystem::path& checkout, const RunState* current);
+[[nodiscard]] std::string module_short_name(std::string_view module);
+[[nodiscard]] std::optional<std::pair<std::string, std::uint64_t>> parse_branch_module_addr(std::string_view branch);
+[[nodiscard]] std::vector<std::string> configured_branch_prefixes();
+[[nodiscard]] std::unordered_set<std::string> collect_skip_function_ids(const std::filesystem::path& checkout, const RunState* current,
+                                                                      const std::vector<ChaosFunction>& functions = {}, bool retry_failed = false);
 [[nodiscard]] Result<std::string> git_rev_parse(const std::filesystem::path& repo, std::string_view rev);
 [[nodiscard]] std::vector<std::string> worktree_ignore_paths(const std::filesystem::path& checkout, const ProjectConfig& project);
 [[nodiscard]] bool git_worktree_dirty(const std::filesystem::path& worktree, const std::vector<std::string>& ignore_paths = {});
@@ -153,6 +168,9 @@ struct CleanReport {
 [[nodiscard]] std::optional<std::string> read_stop_request(const std::filesystem::path& checkout, std::string_view tag);
 void clear_stop_request(const std::filesystem::path& checkout, std::string_view tag);
 [[nodiscard]] Result<CleanReport> clean_finished_worktrees(const std::filesystem::path& checkout, bool dry_run);
+[[nodiscard]] Result<ReleaseReport> release_held_jobs(const std::filesystem::path& checkout, std::string_view tag, std::string_view status,
+                                                     const std::vector<std::string>& ids);
+[[nodiscard]] std::string log_tail(const std::filesystem::path& path, std::size_t lines);
 [[nodiscard]] std::optional<QueueJob*> find_job(RunState& state, std::string_view id);
 [[nodiscard]] std::optional<const QueueJob*> find_job(const RunState& state, std::string_view id);
 
@@ -176,6 +194,8 @@ struct QueueRunOptions {
     bool push = false;
     bool no_drafts = false;
     bool no_decompiler = false;
+    bool retry_failed = false;
+    int fail_fast = 3;
     std::string integrate_branch;
     std::string template_id;
     std::string decompiler_dir;

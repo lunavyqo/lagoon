@@ -43,6 +43,7 @@ struct LaunchReport {
     std::filesystem::path bin;
     std::uint64_t pid = 0;
     std::filesystem::path log_path;
+    std::string baseline;
     bool headless = false;
 };
 
@@ -73,6 +74,7 @@ inline constexpr const char* agent_worktree_dir = ".lagoon-worktrees";
                                                                    const std::vector<std::string>* worktree_links);
 [[nodiscard]] Result<void> apply_worktree_copies(const std::filesystem::path& primary, const std::filesystem::path& worktree,
                                                  const std::vector<std::string>& copies);
+[[nodiscard]] std::string snapshot_worktree_baseline(const std::filesystem::path& worktree, const std::vector<std::string>& ignore_paths);
 [[nodiscard]] std::vector<std::string> configured_worktree_copies(const std::filesystem::path& primary);
 [[nodiscard]] Result<void> write_grok_no_mcp_config(const std::filesystem::path& worktree, const std::filesystem::path& primary);
 [[nodiscard]] Result<std::filesystem::path> write_opencode_no_mcp_config();

@@ -117,6 +117,7 @@ antigravity_extra_args = []
 grok_default_repo = "~/src/my-decomp"
 grok_terminal = "auto"            # auto | terminal | iterm | linux | windows
 worktree_copies = []              # local files copied into each agent worktree
+queue_branch_prefixes = ["lagoon"] # branch prefixes scanned for already-matched functions
 ```
 
 - Full match text is written to `~/.config/lagoon/last-agent-prompt.md` (and

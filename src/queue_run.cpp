@@ -113,7 +113,7 @@ QueueSelectOptions make_select(const QueueRunOptions& options, const RunState* s
     for (const auto& id : options.exclude_ids) {
         select.exclude_ids.insert(id);
     }
-    select.skip_ids = collect_skip_function_ids(options.checkout, state);
+    select.skip_ids = collect_skip_function_ids(options.checkout, state, options.db.functions, options.retry_failed);
     return select;
 }
 
@@ -203,6 +203,7 @@ Result<void> start_job(const HttpClient& client, const QueueRunOptions& options,
     job.started_at = now_millis();
     job.status = JobStatus::Running;
     job.branch = job_branch_name(state.tag, job);
+    job.baseline = report.value().baseline;
     if (job.start_sha.empty()) {
         if (auto sha = git_rev_parse(path_from_utf8(job.worktree), "HEAD")) {
             job.start_sha = sha.value();
@@ -453,6 +454,7 @@ Result<RunState> execute_queue_run(const HttpClient& client, QueueRunOptions opt
         options.headless = state.headless;
         options.timeout_ms = state.timeout_ms;
         options.max_jobs = state.max_jobs;
+        options.fail_fast = state.fail_fast;
         if (state.until_ms != 0) {
             options.until_ms = state.until_ms;
         }
@@ -473,6 +475,7 @@ Result<RunState> execute_queue_run(const HttpClient& client, QueueRunOptions opt
         state.max_jobs = options.max_jobs;
         state.timeout_ms = options.timeout_ms;
         state.until_ms = options.until_ms;
+        state.fail_fast = options.fail_fast;
         state.headless = options.headless;
         state.integrate = !options.integrate_branch.empty();
         state.integrate_branch = options.integrate_branch;
@@ -511,6 +514,32 @@ Result<RunState> execute_queue_run(const HttpClient& client, QueueRunOptions opt
             stopping = true;
         }
         reap_jobs(options, state, kill_now);
+        if (!stopping && options.fail_fast > 0 && static_cast<int>(state.jobs.size()) >= options.fail_fast) {
+            bool trip = true;
+            std::string same_error;
+            for (int index = 0; index < options.fail_fast; ++index) {
+                const auto& job = state.jobs[static_cast<std::size_t>(index)];
+                const bool failed = job.status == JobStatus::Failed || job.status == JobStatus::Timeout;
+                const std::uint64_t elapsed = job.started_at != 0 && job.ended_at >= job.started_at ? job.ended_at - job.started_at : queue_quick_fail_ms + 1;
+                if (!failed || elapsed > queue_quick_fail_ms || job.error.empty()) {
+                    trip = false;
+                    break;
+                }
+                if (index == 0) {
+                    same_error = job.error;
+                } else if (job.error != same_error) {
+                    trip = false;
+                    break;
+                }
+            }
+            if (trip) {
+                stopping = true;
+                state.pause_reason = "first " + std::to_string(options.fail_fast) + " jobs failed quickly with the same error: " + same_error;
+                if (!options.json) {
+                    std::cerr << "paused: " << state.pause_reason << "\n";
+                }
+            }
+        }
         persist(state);
 
         if (!stopping) {
@@ -542,6 +571,7 @@ Result<RunState> execute_queue_run(const HttpClient& client, QueueRunOptions opt
                     job.addr = function->addr;
                 }
                 job.status = JobStatus::Queued;
+                job.started_at = now_millis();
                 if (auto sha = git_rev_parse(options.checkout, "HEAD")) {
                     job.start_sha = sha.value();
                 }
@@ -577,7 +607,7 @@ Result<RunState> execute_queue_run(const HttpClient& client, QueueRunOptions opt
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
 
-    state.status = stopping ? "stopped" : "finished";
+    state.status = !state.pause_reason.empty() ? "paused" : stopping ? "stopped" : "finished";
     state.supervisor_pid = 0;
     state.queue_head.clear();
     persist(state);

@@ -494,6 +494,8 @@ int main(int argc, char** argv) {
     bool run_push = false;
     bool run_no_drafts = false;
     bool run_no_decompiler = false;
+    bool run_retry_failed = false;
+    int run_fail_fast = 3;
     auto add_run_options = [&](CLI::App* command) {
         command->add_option("--parallel", run_parallel, "Concurrent agents")->default_val(1);
         command->add_option("--batch", run_batch, "Function ids per agent prompt")->default_val(1);
@@ -515,6 +517,8 @@ int main(int argc, char** argv) {
         command->add_flag("--dry-run", run_dry_run, "Show the jobs that would start");
         command->add_flag("--json", run_json, "Print JSON");
         command->add_flag("--resume", run_resume, "Resume the last run, or --tag");
+        command->add_flag("--retry-failed", run_retry_failed, "Ignore needs_merge and failed holds from earlier jobs");
+        command->add_option("--fail-fast", run_fail_fast, "Pause after this many quick identical failures (0 disables)")->default_val(3);
         command->add_flag("--detach", run_detach, "Start the supervisor in the background");
         command->add_flag("--tabs", run_tabs, "Open a terminal tab per agent instead of headless logs");
         command->add_flag("--no-drafts", run_no_drafts, "Do not attach near-miss drafts");
@@ -552,6 +556,16 @@ int main(int argc, char** argv) {
     stop_cmd->add_option("--tag", stop_tag, "Run tag");
     stop_cmd->add_flag("--now", stop_now, "Kill running agents instead of waiting for them to finish");
     stop_cmd->add_flag("--json", stop_json, "Print JSON");
+
+    auto* release_cmd = app.add_subcommand("release", "Release held queue functions without deleting branches or worktrees");
+    std::string release_tag;
+    std::string release_status;
+    std::vector<std::string> release_ids;
+    bool release_json = false;
+    release_cmd->add_option("--tag", release_tag, "Run tag");
+    release_cmd->add_option("--status", release_status, "Job status to release (default needs_merge)");
+    release_cmd->add_option("--id", release_ids, "Job id or function id to release (repeatable)");
+    release_cmd->add_flag("--json", release_json, "Print JSON");
 
     auto* clean_cmd = app.add_subcommand("clean", "Remove finished agent worktrees that have no unsaved commits");
     bool clean_json = false;
@@ -1122,6 +1136,8 @@ int main(int argc, char** argv) {
             options.push = run_push;
             options.no_drafts = run_no_drafts;
             options.no_decompiler = run_no_decompiler;
+            options.retry_failed = run_retry_failed;
+            options.fail_fast = run_fail_fast;
             options.integrate_branch = run_integrate;
             options.template_id = run_template;
             options.decompiler_dir = run_decompiler_dir;
@@ -1255,9 +1271,31 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
-        if (status_cmd->parsed() || jobs_cmd->parsed() || logs_cmd->parsed() || stop_cmd->parsed() || clean_cmd->parsed()) {
+        if (status_cmd->parsed() || jobs_cmd->parsed() || logs_cmd->parsed() || stop_cmd->parsed() || clean_cmd->parsed() || release_cmd->parsed()) {
             const auto local = local_checkout(atlas);
             const std::filesystem::path* checkout = local ? &*local : nullptr;
+            if (release_cmd->parsed()) {
+                auto target = chaos::resolve_run_target(checkout, release_tag);
+                if (!target) {
+                    return fail(target.message());
+                }
+                auto released = chaos::release_held_jobs(target.value().first, target.value().second, release_status, release_ids);
+                if (!released) {
+                    return fail(released.message());
+                }
+                if (release_json) {
+                    nlohmann::json out = {{"tag", target.value().second},
+                                          {"released", released.value().released},
+                                          {"kept", released.value().kept},
+                                          {"ok", true}};
+                    fmt::print("{}\n", out.dump(2));
+                } else {
+                    for (const auto& id : released.value().released) {
+                        fmt::print("released {}\n", id);
+                    }
+                }
+                return 0;
+            }
             if (clean_cmd->parsed()) {
                 if (checkout == nullptr) {
                     return fail("cannot resolve local checkout; set LAGOON_LOCAL_REPO");

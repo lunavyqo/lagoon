@@ -96,6 +96,8 @@ lagoon run --parallel 4 --agent opencode --mode run --priority smallest --module
 lagoon status --json
 lagoon stop
 lagoon run --resume --json
+lagoon release --tag wave1 --status needs_merge --json
+lagoon run --retry-failed --json
 lagoon agents
 lagoon templates list
 lagoon templates default short

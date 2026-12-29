@@ -351,6 +351,7 @@ UserConfig load_user_config(const std::filesystem::path& path) {
         }
         config.grok_terminal = read_string(table, "grok_terminal");
         read_string_array(table, "worktree_copies", config.worktree_copies);
+        read_string_array(table, "queue_branch_prefixes", config.queue_branch_prefixes);
     } catch (const std::exception&) {
         return UserConfig{};
     }
@@ -379,6 +380,8 @@ Result<void> save_user_config(const std::filesystem::path& path, const UserConfi
     out << "disable_mcp = " << (config.disable_mcp ? "true" : "false") << '\n';
     write_optional(out, "grok_terminal", config.grok_terminal);
     out << "worktree_copies = " << toml_array(config.worktree_copies) << '\n';
+    out << "queue_branch_prefixes = " << toml_array(config.queue_branch_prefixes.empty() ? std::vector<std::string>{"lagoon"} : config.queue_branch_prefixes)
+        << '\n';
     return write_text_file(path, out.str());
 }
 
