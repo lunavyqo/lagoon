@@ -424,6 +424,7 @@ Result<RunState> execute_queue_run(const HttpClient& client, QueueRunOptions opt
                     job.function = function->name;
                     job.module = function->module;
                     job.addr = function->addr;
+                    job.size = function->size;
                 }
             }
             state.jobs.push_back(std::move(job));
@@ -569,6 +570,7 @@ Result<RunState> execute_queue_run(const HttpClient& client, QueueRunOptions opt
                     job.function = function->name;
                     job.module = function->module;
                     job.addr = function->addr;
+                    job.size = function->size;
                 }
                 job.status = JobStatus::Queued;
                 job.started_at = now_millis();

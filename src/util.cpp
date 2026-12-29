@@ -571,6 +571,121 @@ CommandOutput run_command(const std::filesystem::path& program, const std::vecto
 #endif
 }
 
+std::string quote_command_arg(std::string_view arg) {
+    bool quote = arg.empty();
+    for (char raw : arg) {
+        const auto ch = static_cast<unsigned char>(raw);
+        if (ch == ' ' || ch == '\t' || ch == '"' || ch == '\'') {
+            quote = true;
+            break;
+        }
+    }
+    if (!quote) {
+        return std::string(arg);
+    }
+    std::string out = "\"";
+    for (char ch : arg) {
+        if (ch == '"' || ch == '\\') {
+            out.push_back('\\');
+        }
+        out.push_back(ch);
+    }
+    out.push_back('"');
+    return out;
+}
+
+std::vector<std::string> split_command_argv(std::string_view command) {
+    std::vector<std::string> args;
+    std::string current;
+    bool in_single = false;
+    bool in_double = false;
+    bool have = false;
+    for (std::size_t index = 0; index < command.size(); ++index) {
+        const char ch = command[index];
+        if (in_single) {
+            if (ch == '\'') {
+                in_single = false;
+            } else {
+                current.push_back(ch);
+            }
+            have = true;
+            continue;
+        }
+        if (in_double) {
+            if (ch == '\\' && index + 1 < command.size() && (command[index + 1] == '"' || command[index + 1] == '\\')) {
+                current.push_back(command[index + 1]);
+                ++index;
+            } else if (ch == '"') {
+                in_double = false;
+            } else {
+                current.push_back(ch);
+            }
+            have = true;
+            continue;
+        }
+        if (ch == '\'') {
+            in_single = true;
+            have = true;
+            continue;
+        }
+        if (ch == '"') {
+            in_double = true;
+            have = true;
+            continue;
+        }
+        if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+            if (have) {
+                args.push_back(current);
+                current.clear();
+                have = false;
+            }
+            continue;
+        }
+        current.push_back(ch);
+        have = true;
+    }
+    if (have) {
+        args.push_back(current);
+    }
+    return args;
+}
+
+bool command_needs_shell(std::string_view command) {
+    bool in_single = false;
+    bool in_double = false;
+    for (std::size_t index = 0; index < command.size(); ++index) {
+        const char ch = command[index];
+        if (in_single) {
+            if (ch == '\'') {
+                in_single = false;
+            }
+            continue;
+        }
+        if (in_double) {
+            if (ch == '\\' && index + 1 < command.size()) {
+                ++index;
+                continue;
+            }
+            if (ch == '"') {
+                in_double = false;
+            }
+            continue;
+        }
+        if (ch == '\'') {
+            in_single = true;
+            continue;
+        }
+        if (ch == '"') {
+            in_double = true;
+            continue;
+        }
+        if (ch == '|' || ch == '&' || ch == ';' || ch == '<' || ch == '>' || ch == '`' || ch == '$' || ch == '\n') {
+            return true;
+        }
+    }
+    return false;
+}
+
 CommandOutput run_shell_command(std::string_view command, const std::filesystem::path* cwd, bool quiet) {
 #ifdef _WIN32
     const auto wide = path_from_utf8(command).wstring();

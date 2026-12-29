@@ -4,7 +4,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <system_error>
 
 namespace chaos {
 namespace {
@@ -517,6 +520,130 @@ std::string fill_template(std::string_view text, const ProjectConfig& project, c
     replace_all("{sizeHexUpper}", format_hex_upper(fn.size));
     replace_all("{sizeHex}", format_hex(fn.size));
     replace_all("{size}", format_u64(fn.size));
+    return out;
+}
+
+namespace {
+
+std::string slash_copy(std::string path) {
+    for (char& ch : path) {
+        if (ch == '\\') {
+            ch = '/';
+        }
+    }
+    return path;
+}
+
+std::string module_token(std::string_view module) {
+    std::string text = ascii_lower(std::string(module));
+    const auto dot = text.find('.');
+    if (dot != std::string::npos) {
+        text = text.substr(0, dot);
+    }
+    return text;
+}
+
+bool regular_file(const std::filesystem::path& path) {
+    std::error_code error;
+    return std::filesystem::is_regular_file(path, error);
+}
+
+std::string relative_if_under(const std::filesystem::path& root, const std::filesystem::path& path) {
+    std::error_code error;
+    const auto relative = std::filesystem::relative(path, root, error);
+    if (error || relative.empty()) {
+        return slash_copy(path_to_utf8(path));
+    }
+    return slash_copy(path_to_utf8(relative));
+}
+
+bool stem_has_addr(std::string_view stem, std::uint64_t addr) {
+    const std::string lower = ascii_lower(std::string(stem));
+    const std::string padded = ascii_lower(format_hex_pad_upper(addr, 8));
+    const std::string plain = ascii_lower(format_hex(addr));
+    const auto matches = [&](const std::string& hex) {
+        if (hex.empty() || lower.size() < hex.size() + 1) {
+            return false;
+        }
+        if (!ends_with(lower, hex)) {
+            return false;
+        }
+        return lower[lower.size() - hex.size() - 1] == '_';
+    };
+    return matches(padded) || matches(plain);
+}
+
+}  // namespace
+
+std::string resolve_slice_source(const std::filesystem::path* root, const ChaosFunction& fn) {
+    const std::string short_name = module_token(fn.module);
+    const std::string addr = format_hex_pad_upper(fn.addr, 8);
+    std::vector<std::string> candidates;
+    if (fn.src_path && !trim_copy(*fn.src_path).empty()) {
+        candidates.push_back(slash_copy(trim_copy(*fn.src_path)));
+    }
+    if (!short_name.empty()) {
+        candidates.push_back("src/" + short_name + "/" + short_name + "_" + addr + ".c");
+        candidates.push_back("src/exe/" + short_name + "/" + short_name + "_" + addr + ".c");
+        candidates.push_back("src/" + short_name + "/" + short_name + "_" + ascii_lower(addr) + ".c");
+        candidates.push_back("src/exe/" + short_name + "/" + short_name + "_" + ascii_lower(addr) + ".c");
+    }
+    if (root != nullptr) {
+        for (const auto& candidate : candidates) {
+            const auto path = *root / path_from_utf8(candidate);
+            if (regular_file(path)) {
+                return candidate;
+            }
+        }
+        const auto src = *root / "src";
+        std::error_code error;
+        if (std::filesystem::is_directory(src, error)) {
+            for (const auto& entry : std::filesystem::recursive_directory_iterator(src, error)) {
+                if (error) {
+                    break;
+                }
+                if (!entry.is_regular_file(error)) {
+                    continue;
+                }
+                const auto ext = ascii_lower(path_to_utf8(entry.path().extension()));
+                if (ext != ".c" && ext != ".cpp") {
+                    continue;
+                }
+                if (!stem_has_addr(path_to_utf8(entry.path().stem()), fn.addr)) {
+                    continue;
+                }
+                return relative_if_under(*root, entry.path());
+            }
+        }
+    }
+    if (!candidates.empty()) {
+        return candidates.front();
+    }
+    return {};
+}
+
+std::string fill_verify_command(std::string_view text, const ProjectConfig& project, const ChaosFunction& fn, std::string_view slice) {
+    std::string out = fill_template(text, project, fn);
+    const std::string path = slice.empty() ? std::string() : quote_command_arg(slice);
+    const auto replace_all = [&out](std::string_view key, std::string_view value) {
+        std::string next;
+        std::size_t start = 0;
+        while (start < out.size()) {
+            const auto pos = out.find(key, start);
+            if (pos == std::string::npos) {
+                next.append(out.substr(start));
+                break;
+            }
+            next.append(out.substr(start, pos - start));
+            next.append(value);
+            start = pos + key.size();
+        }
+        out = std::move(next);
+    };
+    replace_all("<slice.c>", path);
+    replace_all("{slice.c}", path);
+    replace_all("<slice>", path);
+    replace_all("{slice}", path);
     return out;
 }
 

@@ -36,6 +36,7 @@ struct UserConfig {
     std::optional<std::string> grok_terminal;
     std::vector<std::string> worktree_copies;
     std::vector<std::string> queue_branch_prefixes;
+    bool queue_branch_scan_files = false;
 };
 
 struct UserTemplateFile {

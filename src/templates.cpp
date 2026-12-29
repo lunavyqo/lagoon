@@ -112,13 +112,14 @@ std::string expand_global(std::string text, const ProjectConfig& project, const 
     return text;
 }
 
-std::string fill_fn_placeholders(std::string text, const ProjectConfig& project, const ChaosFunction& function) {
-    return fill_template(text, project, function);
+std::string fill_fn_placeholders(std::string text, const ProjectConfig& project, const ChaosFunction& function, const PromptOptions& options) {
+    const auto* root = options.context_cwd ? &*options.context_cwd : (options.local_repo ? &*options.local_repo : nullptr);
+    return fill_verify_command(text, project, function, resolve_slice_source(root, function));
 }
 
 std::string expand_function(std::string text, const ProjectConfig& project, const ChaosFunction& function, const FunctionDetail* detail,
                             const PromptOptions& options) {
-    const std::string verify = project.verify_command ? fill_fn_placeholders(*project.verify_command, project, function) : std::string();
+    const std::string verify = project.verify_command ? fill_fn_placeholders(*project.verify_command, project, function, options) : std::string();
     const std::string section_verify = verify.empty() ? std::string() : "VERIFY:\n  " + verify;
     std::string section_sibling;
     if (function.sibling) {
@@ -352,6 +353,9 @@ UserConfig load_user_config(const std::filesystem::path& path) {
         config.grok_terminal = read_string(table, "grok_terminal");
         read_string_array(table, "worktree_copies", config.worktree_copies);
         read_string_array(table, "queue_branch_prefixes", config.queue_branch_prefixes);
+        if (auto value = table["queue_branch_scan_files"].value<bool>()) {
+            config.queue_branch_scan_files = *value;
+        }
     } catch (const std::exception&) {
         return UserConfig{};
     }
@@ -382,6 +386,7 @@ Result<void> save_user_config(const std::filesystem::path& path, const UserConfi
     out << "worktree_copies = " << toml_array(config.worktree_copies) << '\n';
     out << "queue_branch_prefixes = " << toml_array(config.queue_branch_prefixes.empty() ? std::vector<std::string>{"lagoon"} : config.queue_branch_prefixes)
         << '\n';
+    out << "queue_branch_scan_files = " << (config.queue_branch_scan_files ? "true" : "false") << '\n';
     return write_text_file(path, out.str());
 }
 

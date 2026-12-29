@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace chaos {
@@ -113,5 +114,8 @@ struct ChaosDb {
 [[nodiscard]] Result<MatchProvenance> match_provenance_from_json(std::string_view text);
 
 [[nodiscard]] std::string fill_template(std::string_view text, const ProjectConfig& project, const ChaosFunction& fn);
+[[nodiscard]] std::string resolve_slice_source(const std::filesystem::path* root, const ChaosFunction& fn);
+[[nodiscard]] std::string fill_verify_command(std::string_view text, const ProjectConfig& project, const ChaosFunction& fn,
+                                              std::string_view slice);
 
 }  // namespace chaos

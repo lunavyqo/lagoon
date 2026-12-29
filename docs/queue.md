@@ -59,7 +59,13 @@ Lagoon also skips ids recorded on local branches whose prefix is listed in
 `queue_branch_prefixes` (default `lagoon`). Branch leaves may use the atlas
 module (`MOVIE.EXE-0x80090A2C`), a short name (`movie-0x80090A2C`), or hex
 without `0x` (`end-80093950`). Short names match atlas modules
-case-insensitively.
+case-insensitively. A branch whose leaf has no address, such as
+`grok/job/g0337-dng` or `match/dng-step`, is ignored unless
+`queue_branch_scan_files = true`. With that flag, Lagoon reads files the
+branch added since the merge base (`src/<module>/<module>_<ADDR>.c` or
+`src/exe/<module>/<module>_<ADDR>.c`) and skips those ids. Results are cached
+by branch tip sha in `.lagoon-worktrees/branch-scan-cache.json`. The flag
+defaults to false.
 
 Filters: `--modules`, `--exclude-modules`, `--exclude-id` (repeatable),
 `--priority smallest|biggest|nearly|scaffolded` (default `smallest`),
@@ -79,12 +85,20 @@ lagoon clean                       # prune finished worktrees
 lagoon clean --dry-run --json
 lagoon release --tag wave1 --status needs_merge --json
 lagoon release --tag wave1 --id 'MOVIE.EXE:0x80090A2C' --json
+lagoon verify --tag wave1 --json
 lagoon run --retry-failed --tag wave2 --detach --json
 ```
 
 `lagoon release` clears holds so those functions can be selected again. It does
 not delete branches or worktrees. `--retry-failed` ignores `needs_merge` and
 failed holds while selecting.
+
+`lagoon verify --tag wave1` re-runs `verifyCommand` for `needs_merge` jobs that
+already have a commit. A passing job becomes `matched`. A failing job stays
+`needs_merge`, and the command plus the output tail are written to the job log
+and status. Verify never deletes branches or worktrees. If the original
+worktree is gone, Lagoon adds a detached verify worktree at the job commit and
+leaves it in place.
 
 State lives at `<checkout>/.lagoon-worktrees/runs/<tag>/state.json`. Each job
 records id, function ids, agent, model, worktree, branch, pid, status
@@ -109,9 +123,14 @@ same error, the run pauses and `lagoon status` prints the log tail.
 
 `--integrate-branch NAME` cherry-picks those commits onto `NAME` in a dedicated
 integrate worktree. If `verifyCommand` is set in `tools/lagoon.config.json` (or
-the atlas `project` block), Lagoon runs it in the job worktree and again after
-integrate. A conflict or failed verify marks the job `needs_merge` and keeps
-the branch.
+the atlas `project` block), Lagoon fills the same placeholders the prompt uses,
+including `<slice.c>` / `{slice}` for the job slice path relative to the
+worktree, then runs the command in the job worktree and again after integrate.
+The filled command is tokenized and spawned directly, so `<` and `>` are not
+shell redirection. A shell is used only when the filled command still contains
+an unquoted shell operator. A conflict or failed verify marks the job
+`needs_merge`, keeps the branch, and records the exact command and output tail
+in the job log and status.
 
 `lagoon clean` removes finished worktrees only when they have no unsaved
 commits and no uncommitted tracked or untracked files. `needs_merge` worktrees
@@ -125,7 +144,7 @@ Untracked local files can be copied into every agent worktree:
 {
   "worktreeLinks": ["extracted", "build"],
   "worktreeCopies": ["AGENTS.md"],
-  "verifyCommand": "python tools/verify.py {name}"
+  "verifyCommand": "tools/bin/psd.exe exe unit <slice.c> --verify"
 }
 ```
 

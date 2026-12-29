@@ -557,6 +557,12 @@ int main(int argc, char** argv) {
     stop_cmd->add_flag("--now", stop_now, "Kill running agents instead of waiting for them to finish");
     stop_cmd->add_flag("--json", stop_json, "Print JSON");
 
+    auto* verify_cmd = app.add_subcommand("verify", "Re-run verify for needs_merge jobs that have a commit");
+    std::string verify_tag;
+    bool verify_json = false;
+    verify_cmd->add_option("--tag", verify_tag, "Run tag");
+    verify_cmd->add_flag("--json", verify_json, "Print JSON");
+
     auto* release_cmd = app.add_subcommand("release", "Release held queue functions without deleting branches or worktrees");
     std::string release_tag;
     std::string release_status;
@@ -1271,9 +1277,53 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
-        if (status_cmd->parsed() || jobs_cmd->parsed() || logs_cmd->parsed() || stop_cmd->parsed() || clean_cmd->parsed() || release_cmd->parsed()) {
+        if (status_cmd->parsed() || jobs_cmd->parsed() || logs_cmd->parsed() || stop_cmd->parsed() || clean_cmd->parsed() || release_cmd->parsed() ||
+            verify_cmd->parsed()) {
             const auto local = local_checkout(atlas);
             const std::filesystem::path* checkout = local ? &*local : nullptr;
+            if (verify_cmd->parsed()) {
+                auto target = chaos::resolve_run_target(checkout, verify_tag);
+                if (!target) {
+                    return fail(target.message());
+                }
+                chaos::ProjectConfig project;
+                std::vector<chaos::ChaosFunction> functions;
+                if (!atlas_missing(atlas)) {
+                    auto loaded = load_db(client, atlas);
+                    if (!loaded) {
+                        return fail(loaded.message());
+                    }
+                    project = loaded.value().first.project.value_or(chaos::ProjectConfig{});
+                    functions = loaded.value().first.functions;
+                }
+                project = chaos::ProjectConfig::resolve_for_prompt(project, &target.value().first);
+                auto verified = chaos::reverify_needs_merge_jobs(target.value().first, target.value().second, project, functions);
+                if (!verified) {
+                    return fail(verified.message());
+                }
+                if (verify_json) {
+                    nlohmann::json out = {{"tag", target.value().second},
+                                          {"matched", verified.value().matched},
+                                          {"failed", verified.value().failed},
+                                          {"skipped", verified.value().skipped},
+                                          {"ok", verified.value().failed.empty()}};
+                    fmt::print("{}\n", out.dump(2));
+                } else {
+                    for (const auto& id : verified.value().matched) {
+                        fmt::print("matched {}\n", id);
+                    }
+                    auto loaded = chaos::load_run_state(target.value().first, target.value().second);
+                    for (const auto& id : verified.value().failed) {
+                        fmt::print("failed  {}\n", id);
+                        if (loaded) {
+                            if (auto job = chaos::find_job(loaded.value(), id); job && !(*job)->error.empty()) {
+                                fmt::print("{}\n", (*job)->error);
+                            }
+                        }
+                    }
+                }
+                return verified.value().failed.empty() ? 0 : 1;
+            }
             if (release_cmd->parsed()) {
                 auto target = chaos::resolve_run_target(checkout, release_tag);
                 if (!target) {

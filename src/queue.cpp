@@ -71,6 +71,7 @@ nlohmann::json job_to_json(const QueueJob& job) {
                           {"module", job.module},
                           {"addr", job.addr},
                           {"addrHex", format_hex(job.addr)},
+                          {"size", job.size},
                           {"agent", job.agent},
                           {"model", job.model},
                           {"worktree", job.worktree},
@@ -109,6 +110,7 @@ QueueJob job_from_json(const nlohmann::json& object) {
     job.function = object.value("function", "");
     job.module = object.value("module", "");
     job.addr = object.value("addr", static_cast<std::uint64_t>(0));
+    job.size = object.value("size", static_cast<std::uint64_t>(0));
     job.agent = object.value("agent", "");
     job.model = object.value("model", "");
     job.worktree = object.value("worktree", "");
@@ -206,6 +208,125 @@ std::optional<std::pair<std::string, std::uint64_t>> parse_branch_leaf(std::stri
         return std::nullopt;
     }
     return std::make_pair(module, addr);
+}
+
+std::optional<std::pair<std::string, std::uint64_t>> parse_added_source_id(std::string_view path) {
+    std::string text(path);
+    for (char& ch : text) {
+        if (ch == '\\') {
+            ch = '/';
+        }
+    }
+    const auto slash = text.rfind('/');
+    const std::string file = slash == std::string::npos ? text : text.substr(slash + 1);
+    const std::string lower = ascii_lower(file);
+    if (!ends_with(lower, ".c") && !ends_with(lower, ".cpp")) {
+        return std::nullopt;
+    }
+    const auto dot = file.rfind('.');
+    if (dot == std::string::npos || dot == 0) {
+        return std::nullopt;
+    }
+    const std::string stem = file.substr(0, dot);
+    const auto under = stem.rfind('_');
+    if (under == std::string::npos || under == 0 || under + 1 >= stem.size()) {
+        return std::nullopt;
+    }
+    std::uint64_t addr = 0;
+    if (!parse_hex_addr(stem.substr(under + 1), addr)) {
+        return std::nullopt;
+    }
+    std::string module = stem.substr(0, under);
+    if (module.empty() && slash != std::string::npos) {
+        const auto parent = text.rfind('/', slash - 1);
+        module = parent == std::string::npos ? text.substr(0, slash) : text.substr(parent + 1, slash - parent - 1);
+    }
+    if (module.empty()) {
+        return std::nullopt;
+    }
+    return std::make_pair(module, addr);
+}
+
+std::filesystem::path branch_scan_cache_path(const std::filesystem::path& checkout) {
+    return worktrees_root(checkout) / "branch-scan-cache.json";
+}
+
+nlohmann::json load_branch_scan_cache(const std::filesystem::path& checkout) {
+    auto text = read_text_file(branch_scan_cache_path(checkout));
+    if (!text) {
+        return nlohmann::json::object();
+    }
+    try {
+        auto parsed = nlohmann::json::parse(text.value());
+        if (parsed.is_object()) {
+            return parsed;
+        }
+    } catch (const std::exception&) {
+    }
+    return nlohmann::json::object();
+}
+
+void save_branch_scan_cache(const std::filesystem::path& checkout, const nlohmann::json& cache) {
+    std::error_code error;
+    std::filesystem::create_directories(worktrees_root(checkout), error);
+    (void)write_text_file(branch_scan_cache_path(checkout), cache.dump(2) + "\n");
+}
+
+std::vector<std::pair<std::string, std::uint64_t>> scan_branch_added_ids(const std::filesystem::path& checkout, std::string_view branch,
+                                                                        nlohmann::json& cache) {
+    std::vector<std::pair<std::string, std::uint64_t>> found;
+    const auto tip = git(checkout, {"rev-parse", std::string(branch)});
+    if (!tip.ok()) {
+        return found;
+    }
+    const std::string sha = trim_copy(tip.out);
+    if (sha.empty()) {
+        return found;
+    }
+    if (cache.contains(sha) && cache.at(sha).is_array()) {
+        for (const auto& item : cache.at(sha)) {
+            if (!item.is_string()) {
+                continue;
+            }
+            const std::string token = item.get<std::string>();
+            const auto colon = token.rfind(':');
+            if (colon == std::string::npos) {
+                continue;
+            }
+            std::uint64_t addr = 0;
+            if (!parse_hex_addr(token.substr(colon + 1), addr)) {
+                continue;
+            }
+            found.emplace_back(token.substr(0, colon), addr);
+        }
+        return found;
+    }
+    auto base = git(checkout, {"merge-base", "HEAD", std::string(branch)});
+    if (!base.ok()) {
+        base = git(checkout, {"merge-base", "main", std::string(branch)});
+    }
+    if (!base.ok()) {
+        base = git(checkout, {"merge-base", "master", std::string(branch)});
+    }
+    if (!base.ok()) {
+        return found;
+    }
+    const auto diff = git(checkout, {"diff", "--name-only", "--diff-filter=A", trim_copy(base.out) + ".." + sha});
+    if (!diff.ok()) {
+        return found;
+    }
+    nlohmann::json rows = nlohmann::json::array();
+    std::istringstream in(diff.out);
+    std::string line;
+    while (std::getline(in, line)) {
+        line = trim_copy(line);
+        if (const auto parsed = parse_added_source_id(line)) {
+            found.push_back(*parsed);
+            rows.push_back(parsed->first + ":0x" + format_hex(parsed->second));
+        }
+    }
+    cache[sha] = std::move(rows);
+    return found;
 }
 
 void insert_branch_skip_ids(const std::pair<std::string, std::uint64_t>& parsed, const std::vector<ChaosFunction>& functions,
@@ -842,8 +963,11 @@ std::string format_status_text(const RunState& state, std::uint64_t now_ms) {
         out << "pause:      " << state.pause_reason << "\n";
     }
     for (const auto& job : state.jobs) {
-        if (job.status != JobStatus::Failed && job.status != JobStatus::Timeout) {
+        if (job.status != JobStatus::Failed && job.status != JobStatus::Timeout && job.status != JobStatus::NeedsMerge) {
             continue;
+        }
+        if (!job.error.empty()) {
+            out << "error " << job.id << ": " << job.error << "\n";
         }
         if (job.log_path.empty()) {
             continue;
@@ -926,6 +1050,9 @@ std::unordered_set<std::string> collect_skip_function_ids(const std::filesystem:
             add_ids_from_state(loaded.value(), skip, false, retry_failed);
         }
     }
+    const auto config = load_user_config(chaos_home() / "config.toml");
+    nlohmann::json scan_cache = config.queue_branch_scan_files ? load_branch_scan_cache(checkout) : nlohmann::json::object();
+    bool scan_cache_dirty = false;
     for (const auto& prefix : configured_branch_prefixes()) {
         const std::string clean = trim_copy(prefix);
         if (clean.empty()) {
@@ -944,8 +1071,22 @@ std::unordered_set<std::string> collect_skip_function_ids(const std::filesystem:
             }
             if (const auto parsed = parse_branch_leaf(line)) {
                 insert_branch_skip_ids(*parsed, functions, skip);
+                continue;
+            }
+            if (!config.queue_branch_scan_files) {
+                continue;
+            }
+            const auto before = scan_cache.size();
+            for (const auto& parsed : scan_branch_added_ids(checkout, line, scan_cache)) {
+                insert_branch_skip_ids(parsed, functions, skip);
+            }
+            if (scan_cache.size() != before) {
+                scan_cache_dirty = true;
             }
         }
+    }
+    if (scan_cache_dirty) {
+        save_branch_scan_cache(checkout, scan_cache);
     }
     return skip;
 }
@@ -1116,18 +1257,143 @@ Result<std::filesystem::path> ensure_integrate_worktree(const std::filesystem::p
     return path;
 }
 
-bool verify_job(const std::filesystem::path& worktree, const ProjectConfig& project, const QueueJob& job) {
-    if (!project.verify_command || trim_copy(*project.verify_command).empty()) {
-        return true;
+struct VerifyRun {
+    bool ok = true;
+    std::string command;
+    std::string output;
+    int status = 0;
+};
+
+std::string tail_lines(std::string_view text, std::size_t lines) {
+    std::vector<std::string> rows;
+    std::istringstream in{std::string(text)};
+    std::string line;
+    while (std::getline(in, line)) {
+        rows.push_back(line);
     }
+    const std::size_t start = rows.size() > lines ? rows.size() - lines : 0;
+    std::string out;
+    for (std::size_t index = start; index < rows.size(); ++index) {
+        out += rows[index];
+        out.push_back('\n');
+    }
+    return out;
+}
+
+void append_job_log(const QueueJob& job, std::string_view text) {
+    if (job.log_path.empty() || text.empty()) {
+        return;
+    }
+    const auto path = path_from_utf8(job.log_path);
+    std::error_code error;
+    if (path.has_parent_path()) {
+        std::filesystem::create_directories(path.parent_path(), error);
+    }
+    std::string existing;
+    if (auto current = read_text_file_retry(path)) {
+        existing = current.value();
+    }
+    if (!existing.empty() && existing.back() != '\n') {
+        existing.push_back('\n');
+    }
+    existing.append(text);
+    if (!existing.empty() && existing.back() != '\n') {
+        existing.push_back('\n');
+    }
+    (void)write_text_file_retry(path, existing);
+}
+
+ChaosFunction function_from_job(const QueueJob& job, const std::vector<ChaosFunction>& functions) {
     ChaosFunction function;
     function.id = job.function_ids.empty() ? job.function : job.function_ids.front();
     function.name = job.function;
     function.module = job.module;
     function.addr = job.addr;
-    const std::string command = fill_template(*project.verify_command, project, function);
-    const auto ran = run_shell_command(command, &worktree, false);
-    return ran.ok();
+    function.size = job.size;
+    for (const auto& candidate : functions) {
+        if (candidate.id == function.id || (candidate.addr == job.addr && (candidate.module == job.module || module_short_name(candidate.module) == module_short_name(job.module)))) {
+            return candidate;
+        }
+    }
+    return function;
+}
+
+VerifyRun verify_job(const std::filesystem::path& worktree, const ProjectConfig& project, const QueueJob& job,
+                     const std::vector<ChaosFunction>& functions = {}) {
+    VerifyRun result;
+    if (!project.verify_command || trim_copy(*project.verify_command).empty()) {
+        return result;
+    }
+    const ChaosFunction function = function_from_job(job, functions);
+    const std::string slice = resolve_slice_source(&worktree, function);
+    result.command = fill_verify_command(*project.verify_command, project, function, slice);
+    CommandOutput ran;
+    if (command_needs_shell(result.command)) {
+        ran = run_shell_command(result.command, &worktree, false);
+    } else {
+        const auto argv = split_command_argv(result.command);
+        if (argv.empty()) {
+            result.ok = false;
+            result.status = 1;
+            result.output = "verify command is empty after substitution";
+            return result;
+        }
+        std::vector<std::string> args(argv.begin() + 1, argv.end());
+        auto program = path_from_utf8(argv.front());
+        if (program.is_relative()) {
+            const auto local = worktree / program;
+            std::error_code error;
+            if (std::filesystem::exists(local, error)) {
+                program = local;
+            }
+        }
+#ifdef _WIN32
+        const std::string ext = ascii_lower(path_to_utf8(program.extension()));
+        if (ext == ".cmd" || ext == ".bat") {
+            // CreateProcess cannot run a batch file. cmd receives the already
+            // substituted argv, so < and > are not redirection.
+            std::string inner = "\"" + path_to_utf8(program) + "\"";
+            for (const auto& arg : args) {
+                inner += " \"" + arg + "\"";
+            }
+            ran = run_shell_command(inner, &worktree, false);
+        } else {
+            ran = run_command(program, args, &worktree, false);
+        }
+#else
+        ran = run_command(program, args, &worktree, false);
+#endif
+    }
+    result.status = ran.status;
+    result.ok = ran.ok();
+    result.output = ran.out;
+    if (!ran.err.empty()) {
+        if (!result.output.empty() && result.output.back() != '\n') {
+            result.output.push_back('\n');
+        }
+        result.output += ran.err;
+    }
+    return result;
+}
+
+std::string verify_failure_text(std::string_view prefix, const VerifyRun& verified) {
+    std::string error = std::string(prefix) + ": " + verified.command;
+    const std::string tail = tail_lines(verified.output, 20);
+    if (!tail.empty()) {
+        error.push_back('\n');
+        error += trim_end_copy(tail);
+    }
+    return error;
+}
+
+void log_verify_failure(const QueueJob& job, const VerifyRun& verified) {
+    std::string text = "verify command: " + verified.command + "\n";
+    text += "verify exit: " + std::to_string(verified.status) + "\n";
+    const std::string tail = tail_lines(verified.output, 20);
+    if (!tail.empty()) {
+        text += tail;
+    }
+    append_job_log(job, text);
 }
 
 }  // namespace
@@ -1188,10 +1454,11 @@ Result<CollectResult> collect_job_result(const std::filesystem::path& checkout, 
         return result;
     }
     result.branch = job.branch;
-    bool verified = verify_job(worktree, project, job);
-    if (!verified) {
+    const auto verified = verify_job(worktree, project, job);
+    if (!verified.ok) {
+        log_verify_failure(job, verified);
         result.status = JobStatus::NeedsMerge;
-        result.error = "verify failed";
+        result.error = verify_failure_text("verify failed", verified);
         return result;
     }
     if (!integrate_branch.empty()) {
@@ -1220,12 +1487,14 @@ Result<CollectResult> collect_job_result(const std::filesystem::path& checkout, 
             result.error = "cherry-pick conflict onto " + std::string(integrate_branch);
             return result;
         }
-        if (!verify_job(integrate.value(), project, job)) {
+        const auto integrate_verified = verify_job(integrate.value(), project, job);
+        if (!integrate_verified.ok) {
+            log_verify_failure(job, integrate_verified);
             if (before) {
                 (void)git(integrate.value(), {"reset", "--hard", before.value()});
             }
             result.status = JobStatus::NeedsMerge;
-            result.error = "verify failed on integrate branch";
+            result.error = verify_failure_text("verify failed on integrate branch", integrate_verified);
             return result;
         }
     }
@@ -1410,6 +1679,88 @@ Result<ReleaseReport> release_held_jobs(const std::filesystem::path& checkout, s
     auto saved = save_run_state(state);
     if (!saved) {
         return Result<ReleaseReport>::failure(saved.message());
+    }
+    return report;
+}
+
+Result<std::filesystem::path> verify_worktree_for_job(const std::filesystem::path& checkout, std::string_view tag, const QueueJob& job) {
+    std::error_code error;
+    if (!job.worktree.empty()) {
+        const auto worktree = path_from_utf8(job.worktree);
+        if (std::filesystem::is_directory(worktree, error)) {
+            if (job.commit.empty()) {
+                return worktree;
+            }
+            auto head = git_rev_parse(worktree, "HEAD");
+            if (head && head.value() == job.commit) {
+                return worktree;
+            }
+        }
+    }
+    if (job.commit.empty() && job.branch.empty()) {
+        return Result<std::filesystem::path>::failure("job " + job.id + " has no worktree or commit");
+    }
+    const auto path = worktrees_root(checkout) / ("verify-" + sanitize_worktree_slug(std::string(tag)) + "-" + sanitize_worktree_slug(job.id));
+    const std::string rev = !job.commit.empty() ? job.commit : job.branch;
+    if (std::filesystem::is_directory(path, error)) {
+        auto head = git_rev_parse(path, "HEAD");
+        if (!head || head.value() != rev) {
+            const auto switched = git(path, {"checkout", "--detach", rev});
+            if (!switched.ok()) {
+                return Result<std::filesystem::path>::failure("cannot check out " + job.id + " for verify");
+            }
+        }
+        return path;
+    }
+    std::filesystem::create_directories(worktrees_root(checkout), error);
+    const auto added = git(checkout, {"worktree", "add", "--detach", path_to_utf8(path), rev});
+    if (!added.ok()) {
+        return Result<std::filesystem::path>::failure("cannot open worktree for " + job.id);
+    }
+    return path;
+}
+
+Result<VerifyReport> reverify_needs_merge_jobs(const std::filesystem::path& checkout, std::string_view tag, const ProjectConfig& project,
+                                               const std::vector<ChaosFunction>& functions) {
+    auto loaded = load_run_state(checkout, tag);
+    if (!loaded) {
+        return Result<VerifyReport>::failure(loaded.message());
+    }
+    RunState state = std::move(loaded.value());
+    if (state.supervisor_pid != 0 && process_is_running(state.supervisor_pid)) {
+        return Result<VerifyReport>::failure("run " + state.tag + " is still active; stop it before re-verifying");
+    }
+    if (!project.verify_command || trim_copy(*project.verify_command).empty()) {
+        return Result<VerifyReport>::failure("verifyCommand is not set");
+    }
+    VerifyReport report;
+    for (auto& job : state.jobs) {
+        if (job.status != JobStatus::NeedsMerge || job.commit.empty()) {
+            report.skipped.push_back(job.id);
+            continue;
+        }
+        auto worktree = verify_worktree_for_job(checkout, tag, job);
+        if (!worktree) {
+            job.error = worktree.message();
+            report.failed.push_back(job.id);
+            continue;
+        }
+        const auto verified = verify_job(worktree.value(), project, job, functions);
+        if (!verified.ok) {
+            log_verify_failure(job, verified);
+            job.error = verify_failure_text("verify failed", verified);
+            report.failed.push_back(job.id);
+            continue;
+        }
+        job.status = JobStatus::Matched;
+        job.error.clear();
+        job.released = false;
+        append_job_log(job, "verify passed: " + verified.command);
+        report.matched.push_back(job.id);
+    }
+    auto saved = save_run_state(state);
+    if (!saved) {
+        return Result<VerifyReport>::failure(saved.message());
     }
     return report;
 }
