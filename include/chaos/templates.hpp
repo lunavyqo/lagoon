@@ -34,6 +34,7 @@ struct UserConfig {
     bool agent_isolate_worktrees = true;
     bool disable_mcp = false;
     std::optional<std::string> grok_terminal;
+    std::vector<std::string> worktree_copies;
 };
 
 struct UserTemplateFile {

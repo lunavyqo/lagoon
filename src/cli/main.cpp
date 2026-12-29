@@ -7,6 +7,7 @@
 #include "chaos/load.hpp"
 #include "chaos/modules.hpp"
 #include "chaos/prioritize.hpp"
+#include "chaos/queue.hpp"
 #include "chaos/prompt.hpp"
 #include "chaos/templates.hpp"
 #include "chaos/tui.hpp"
@@ -460,6 +461,103 @@ int main(int argc, char** argv) {
     launch->add_flag("--no-decompiler", launch_no_decompiler, "Do not attach decompiler drafts");
     launch->add_option("--decompiler-dir", launch_decompiler_dir, "Directory of decompiler C dumps");
     launch->add_option("-A,--append,--quick-addition", launch_append, "Append free text to the prompt");
+    bool launch_headless = false;
+    std::string launch_log;
+    launch->add_flag("--headless", launch_headless, "Spawn the agent in the background and write stdout/stderr to a log file");
+    launch->add_option("--log", launch_log, "Log path for --headless");
+
+    auto* run = app.add_subcommand("run", "Keep N matching agents busy from the priority queue");
+    auto* queue = app.add_subcommand("queue", "Alias for run");
+    int run_parallel = 1;
+    int run_batch = 1;
+    int run_max_jobs = 0;
+    std::string run_priority = "smallest";
+    std::string run_modules;
+    std::string run_exclude_modules;
+    std::vector<std::string> run_exclude_ids;
+    std::string run_agent_name;
+    std::string run_mode;
+    std::string run_terminal;
+    std::string run_template;
+    std::string run_tag;
+    std::string run_timeout;
+    std::string run_until;
+    std::string run_run_for;
+    std::string run_integrate;
+    std::string run_decompiler_dir;
+    std::string run_append;
+    bool run_json = false;
+    bool run_dry_run = false;
+    bool run_resume = false;
+    bool run_detach = false;
+    bool run_tabs = false;
+    bool run_push = false;
+    bool run_no_drafts = false;
+    bool run_no_decompiler = false;
+    auto add_run_options = [&](CLI::App* command) {
+        command->add_option("--parallel", run_parallel, "Concurrent agents")->default_val(1);
+        command->add_option("--batch", run_batch, "Function ids per agent prompt")->default_val(1);
+        command->add_option("--max-jobs", run_max_jobs, "Stop after starting this many jobs (0 = no cap)");
+        command->add_option("--priority", run_priority, "smallest | biggest | nearly | scaffolded")->default_val("smallest");
+        command->add_option("--modules", run_modules, "Comma-separated module names to include");
+        command->add_option("--exclude-modules", run_exclude_modules, "Comma-separated module names to skip");
+        command->add_option("--exclude-id", run_exclude_ids, "Function id to skip (repeatable)");
+        command->add_option("--agent", run_agent_name, "grok | codex | claude | cursor | opencode | antigravity");
+        command->add_option("--mode", run_mode, "interactive | run");
+        command->add_option("--terminal", run_terminal, "auto | windows | linux | terminal | iterm");
+        command->add_option("--template", run_template, "Template id");
+        command->add_option("--tag", run_tag, "Run tag (state lives under .lagoon-worktrees/runs/<tag>)");
+        command->add_option("--timeout", run_timeout, "Per-job timeout, e.g. 45m or 2h");
+        command->add_option("--until", run_until, "Stop starting work after a duration or timestamp");
+        command->add_option("--run-for", run_run_for, "Alias for --until with a duration");
+        command->add_option("--integrate-branch", run_integrate, "Cherry-pick matched commits onto this branch");
+        command->add_flag("--push", run_push, "Push saved branches (never force-push; off by default)");
+        command->add_flag("--dry-run", run_dry_run, "Show the jobs that would start");
+        command->add_flag("--json", run_json, "Print JSON");
+        command->add_flag("--resume", run_resume, "Resume the last run, or --tag");
+        command->add_flag("--detach", run_detach, "Start the supervisor in the background");
+        command->add_flag("--tabs", run_tabs, "Open a terminal tab per agent instead of headless logs");
+        command->add_flag("--no-drafts", run_no_drafts, "Do not attach near-miss drafts");
+        command->add_flag("--no-decompiler", run_no_decompiler, "Do not attach decompiler drafts");
+        command->add_option("--decompiler-dir", run_decompiler_dir, "Directory of decompiler C dumps");
+        command->add_option("-A,--append,--quick-addition", run_append, "Append free text to the prompt");
+    };
+    add_run_options(run);
+    add_run_options(queue);
+
+    auto* status_cmd = app.add_subcommand("status", "Show the current or last queue run");
+    std::string status_tag;
+    bool status_json = false;
+    status_cmd->add_option("--tag", status_tag, "Run tag");
+    status_cmd->add_flag("--json", status_json, "Print JSON");
+
+    auto* jobs_cmd = app.add_subcommand("jobs", "List jobs for the current or last queue run");
+    std::string jobs_tag;
+    bool jobs_json = false;
+    jobs_cmd->add_option("--tag", jobs_tag, "Run tag");
+    jobs_cmd->add_flag("--json", jobs_json, "Print JSON");
+
+    auto* logs_cmd = app.add_subcommand("logs", "Print a job log");
+    std::string logs_job;
+    std::string logs_tag;
+    bool logs_json = false;
+    logs_cmd->add_option("job", logs_job, "Job id")->required();
+    logs_cmd->add_option("--tag", logs_tag, "Run tag");
+    logs_cmd->add_flag("--json", logs_json, "Print JSON");
+
+    auto* stop_cmd = app.add_subcommand("stop", "Ask the queue supervisor to pause");
+    std::string stop_tag;
+    bool stop_now = false;
+    bool stop_json = false;
+    stop_cmd->add_option("--tag", stop_tag, "Run tag");
+    stop_cmd->add_flag("--now", stop_now, "Kill running agents instead of waiting for them to finish");
+    stop_cmd->add_flag("--json", stop_json, "Print JSON");
+
+    auto* clean_cmd = app.add_subcommand("clean", "Remove finished agent worktrees that have no unsaved commits");
+    bool clean_json = false;
+    bool clean_dry_run = false;
+    clean_cmd->add_flag("--json", clean_json, "Print JSON");
+    clean_cmd->add_flag("--dry-run", clean_dry_run, "Show worktrees that would be removed");
 
     auto* templates = app.add_subcommand("templates", "List and manage prompt templates");
     auto* templates_list = templates->add_subcommand("list", "List templates");
@@ -546,7 +644,7 @@ int main(int argc, char** argv) {
         const auto atlas = resolve_atlas(input, repo, branch);
         const bool opening_tui = tui->parsed() || app.get_subcommands([](const CLI::App* sub) { return sub->parsed(); }).empty();
         if (atlas_missing(atlas) && (opening_tui || stats->parsed() || modules->parsed() || list->parsed() || show->parsed() || prompt->parsed() ||
-                                     launch->parsed())) {
+                                     launch->parsed() || ((run->parsed() || queue->parsed()) && !run_resume))) {
             return fail(chaos::missing_atlas_message);
         }
         if (generate->parsed()) {
@@ -934,6 +1032,10 @@ int main(int argc, char** argv) {
                 launch_opts.function = item.value().function;
                 launch_opts.disable_mcp = store.config.disable_mcp;
                 launch_opts.dry_run = launch_dry_run;
+                launch_opts.headless = launch_headless;
+                if (!launch_log.empty()) {
+                    launch_opts.log_path = chaos::path_from_utf8(launch_log);
+                }
                 std::string last_rendered;
                 launch_opts.render_prompt = [&](const std::filesystem::path& effective_cwd) {
                     auto opts = make_prompt_options(local, launch_no_drafts, launch_no_decompiler, launch_decompiler_dir, launch_append, &effective_cwd);
@@ -967,6 +1069,11 @@ int main(int argc, char** argv) {
                 if (!report.value().bin.empty()) {
                     out["bin"] = chaos::path_to_utf8(report.value().bin);
                 }
+                if (report.value().headless) {
+                    out["pid"] = report.value().pid;
+                    out["logPath"] = chaos::path_to_utf8(report.value().log_path);
+                    out["headless"] = true;
+                }
                 reports.push_back(std::move(out));
                 if (!launch_json) {
                     fmt::print("agent:   {}\n", chaos::agent_label(report.value().agent));
@@ -977,6 +1084,10 @@ int main(int argc, char** argv) {
                         fmt::print("cwd:     {}\n", chaos::path_to_utf8(*report.value().repo_cwd));
                     }
                     fmt::print("host:    {}\n", report.value().terminal);
+                    if (report.value().headless) {
+                        fmt::print("pid:     {}\n", report.value().pid);
+                        fmt::print("log:     {}\n", chaos::path_to_utf8(report.value().log_path));
+                    }
                     if (index + 1 < launch_ids.size()) {
                         fmt::print("\n");
                     }
@@ -988,6 +1099,252 @@ int main(int argc, char** argv) {
                 } else {
                     fmt::print("{}\n", reports.front().dump(2));
                 }
+            }
+            return 0;
+        }
+        if (run->parsed() || queue->parsed()) {
+            auto store = chaos::TemplateStore::load();
+            chaos::QueueRunOptions options;
+            const auto local = local_checkout(atlas);
+            if (!local) {
+                return fail("cannot resolve local checkout; set LAGOON_LOCAL_REPO");
+            }
+            options.checkout = *local;
+            options.tag = run_tag;
+            options.parallel = run_parallel;
+            options.batch = run_batch;
+            options.max_jobs = run_max_jobs;
+            options.dry_run = run_dry_run;
+            options.resume = run_resume;
+            options.detach = run_detach;
+            options.headless = !run_tabs;
+            options.json = run_json;
+            options.push = run_push;
+            options.no_drafts = run_no_drafts;
+            options.no_decompiler = run_no_decompiler;
+            options.integrate_branch = run_integrate;
+            options.template_id = run_template;
+            options.decompiler_dir = run_decompiler_dir;
+            options.append = run_append;
+            options.modules = chaos::split_csv(run_modules);
+            options.exclude_modules = chaos::split_csv(run_exclude_modules);
+            options.exclude_ids = run_exclude_ids;
+            auto parsed_priority = chaos::parse_priority_mode(run_priority);
+            if (!parsed_priority) {
+                return fail("unknown priority mode: " + run_priority);
+            }
+            options.priority = *parsed_priority;
+            const std::string agent_name = run_agent_name.empty() ? store.config.default_agent.value_or("grok") : run_agent_name;
+            auto parsed_agent = chaos::parse_agent_kind(agent_name);
+            if (!parsed_agent) {
+                return fail("unknown agent: " + agent_name);
+            }
+            options.agent = *parsed_agent;
+            const std::string mode_text = run_mode.empty() ? "run" : run_mode;
+            auto parsed_mode = chaos::parse_grok_launch_mode(mode_text);
+            if (!parsed_mode) {
+                return fail("unknown --mode: " + mode_text);
+            }
+            options.mode = *parsed_mode;
+            const std::string terminal_text = run_terminal.empty() ? store.config.grok_terminal.value_or("auto") : run_terminal;
+            auto parsed_terminal = chaos::parse_terminal_host(terminal_text);
+            if (!parsed_terminal) {
+                return fail("unknown --terminal: " + terminal_text);
+            }
+            options.terminal = *parsed_terminal;
+            if (!run_timeout.empty()) {
+                auto timeout = chaos::parse_duration_ms(run_timeout);
+                if (!timeout) {
+                    return fail("bad --timeout: " + run_timeout);
+                }
+                options.timeout_ms = *timeout;
+            }
+            const std::string until_text = !run_until.empty() ? run_until : run_run_for;
+            if (!until_text.empty()) {
+                auto until = chaos::parse_until_ms(until_text, chaos::now_millis());
+                if (!until) {
+                    return fail("bad --until/--run-for: " + until_text);
+                }
+                options.until_ms = *until;
+            }
+            auto stored_bin = bin_override_for(store.config, options.agent);
+            options.bin_override = stored_bin && !stored_bin->empty() ? &*stored_bin : nullptr;
+            options.extra_args = *extra_args_for(store.config, options.agent);
+            options.disable_mcp = store.config.disable_mcp;
+            if (!atlas_missing(atlas)) {
+                auto loaded = load_db(client, atlas);
+                if (!loaded) {
+                    return fail(loaded.message());
+                }
+                options.db = std::move(loaded.value().first);
+                options.source = std::move(loaded.value().second);
+            } else if (!run_resume) {
+                return fail(chaos::missing_atlas_message);
+            }
+            options.load_request.input = ptr_if(atlas.input);
+            options.load_request.repo = ptr_if(atlas.repo);
+            options.load_request.branch = ptr_if(atlas.branch);
+            options.load_request.preferred_atlas_url = ptr_if(atlas.preferred_atlas_url);
+            if (options.tag.empty() && !options.resume) {
+                options.tag = "run-" + std::to_string(chaos::now_millis());
+            }
+            if (options.detach && !options.dry_run) {
+                std::vector<std::string> child;
+#ifdef _WIN32
+                auto raw_args = utf8_command_line();
+                if (!raw_args.empty()) {
+                    raw_args.erase(raw_args.begin());
+                }
+#else
+                std::vector<std::string> raw_args;
+                for (int index = 1; index < argc; ++index) {
+                    raw_args.emplace_back(argv[index]);
+                }
+#endif
+                bool saw_tag = false;
+                for (const auto& arg : raw_args) {
+                    if (arg == "--detach") {
+                        continue;
+                    }
+                    if (arg == "--tag") {
+                        saw_tag = true;
+                    }
+                    child.push_back(arg);
+                }
+                if (!saw_tag) {
+                    child.emplace_back("--tag");
+                    child.push_back(options.tag);
+                }
+                const auto detach_started = chaos::now_millis();
+                auto detached = chaos::detach_queue_run(child);
+                if (!detached) {
+                    return fail(detached.message());
+                }
+                auto started = chaos::wait_for_detached_run(options.checkout, options.tag, detach_started, 90000);
+                if (!started) {
+                    return fail(started.message());
+                }
+                if (run_json) {
+                    nlohmann::json out = {{"detached", true},
+                                          {"tag", options.tag},
+                                          {"checkout", chaos::path_to_utf8(options.checkout)},
+                                          {"statePath", chaos::path_to_utf8(chaos::run_state_path(options.checkout, options.tag))},
+                                          {"logPath", chaos::path_to_utf8(chaos::chaos_home() / "last-run-supervisor.log")}};
+                    fmt::print("{}\n", out.dump(2));
+                } else {
+                    fmt::print("detached run {}\n", options.tag);
+                    fmt::print("state: {}\n", chaos::path_to_utf8(chaos::run_state_path(options.checkout, options.tag)));
+                    fmt::print("status: lagoon status --tag {} --json\n", options.tag);
+                }
+                return 0;
+            }
+            auto executed = chaos::execute_queue_run(client, std::move(options));
+            if (!executed) {
+                return fail(executed.message());
+            }
+            if (run_json) {
+                if (executed.value().status == "dry-run") {
+                    fmt::print("{}\n", chaos::jobs_to_json(executed.value()));
+                } else {
+                    fmt::print("{}\n", chaos::status_to_json(executed.value(), chaos::now_millis()));
+                }
+            } else if (executed.value().status == "dry-run") {
+                fmt::print("{}", chaos::format_jobs_text(executed.value()));
+            } else {
+                fmt::print("{}", chaos::format_status_text(executed.value(), chaos::now_millis()));
+            }
+            return 0;
+        }
+        if (status_cmd->parsed() || jobs_cmd->parsed() || logs_cmd->parsed() || stop_cmd->parsed() || clean_cmd->parsed()) {
+            const auto local = local_checkout(atlas);
+            const std::filesystem::path* checkout = local ? &*local : nullptr;
+            if (clean_cmd->parsed()) {
+                if (checkout == nullptr) {
+                    return fail("cannot resolve local checkout; set LAGOON_LOCAL_REPO");
+                }
+                auto cleaned = chaos::clean_finished_worktrees(*checkout, clean_dry_run);
+                if (!cleaned) {
+                    return fail(cleaned.message());
+                }
+                if (clean_json) {
+                    nlohmann::json out = {{"removed", cleaned.value().removed}, {"kept", cleaned.value().kept}, {"dryRun", clean_dry_run}};
+                    fmt::print("{}\n", out.dump(2));
+                } else {
+                    for (const auto& path : cleaned.value().removed) {
+                        fmt::print("removed {}\n", path);
+                    }
+                    for (const auto& path : cleaned.value().kept) {
+                        fmt::print("kept    {}\n", path);
+                    }
+                }
+                return 0;
+            }
+            const std::string tag = status_cmd->parsed() ? status_tag : jobs_cmd->parsed() ? jobs_tag : logs_cmd->parsed() ? logs_tag : stop_tag;
+            auto target = chaos::resolve_run_target(checkout, tag);
+            if (!target) {
+                return fail(target.message());
+            }
+            if (stop_cmd->parsed()) {
+                auto requested = chaos::request_stop(target.value().first, target.value().second, stop_now);
+                if (!requested) {
+                    return fail(requested.message());
+                }
+                if (stop_now) {
+                    if (auto loaded = chaos::load_run_state(target.value().first, target.value().second)) {
+                        for (const auto& job : loaded.value().jobs) {
+                            if (job.status == chaos::JobStatus::Running && job.pid != 0) {
+                                chaos::kill_process_tree(job.pid);
+                            }
+                        }
+                    }
+                }
+                if (stop_json) {
+                    nlohmann::json out = {{"tag", target.value().second}, {"stop", stop_now ? "now" : "graceful"}, {"ok", true}};
+                    fmt::print("{}\n", out.dump(2));
+                } else {
+                    fmt::print("stop requested for {} ({})\n", target.value().second, stop_now ? "now" : "graceful");
+                }
+                return 0;
+            }
+            auto loaded = chaos::load_run_state(target.value().first, target.value().second);
+            if (!loaded) {
+                return fail(loaded.message());
+            }
+            if (logs_cmd->parsed()) {
+                auto job = chaos::find_job(loaded.value(), logs_job);
+                if (!job) {
+                    return fail("job not found: " + logs_job);
+                }
+                if ((*job)->log_path.empty()) {
+                    return fail("job has no log path: " + logs_job);
+                }
+                auto text = chaos::read_text_file_retry(chaos::path_from_utf8((*job)->log_path));
+                if (!text) {
+                    return fail(text.message());
+                }
+                if (logs_json) {
+                    nlohmann::json out = {{"id", (*job)->id}, {"logPath", (*job)->log_path}, {"log", text.value()}};
+                    fmt::print("{}\n", out.dump(2));
+                } else {
+                    fmt::print("{}", text.value());
+                    if (!text.value().empty() && text.value().back() != '\n') {
+                        fmt::print("\n");
+                    }
+                }
+                return 0;
+            }
+            if (jobs_cmd->parsed()) {
+                if (jobs_json) {
+                    fmt::print("{}", chaos::jobs_to_json(loaded.value()));
+                } else {
+                    fmt::print("{}", chaos::format_jobs_text(loaded.value()));
+                }
+                return 0;
+            }
+            if (status_json) {
+                fmt::print("{}", chaos::status_to_json(loaded.value(), chaos::now_millis()));
+            } else {
+                fmt::print("{}", chaos::format_status_text(loaded.value(), chaos::now_millis()));
             }
             return 0;
         }

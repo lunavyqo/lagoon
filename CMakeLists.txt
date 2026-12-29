@@ -90,6 +90,8 @@ add_library(chaos_core STATIC
     src/prompt_text.cpp
     src/templates.cpp
     src/launch.cpp
+    src/queue.cpp
+    src/queue_run.cpp
     src/clipboard.cpp
     src/modules.cpp
     src/tui.cpp)
@@ -118,6 +120,7 @@ if(BUILD_TESTING)
         tests/test_core.cpp
         tests/test_prompt.cpp
         tests/test_launch.cpp
+        tests/test_queue.cpp
         tests/test_cli.cpp)
     target_include_directories(chaos_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
     target_link_libraries(chaos_tests PRIVATE chaos_core doctest::doctest nlohmann_json::nlohmann_json chaos_warnings)

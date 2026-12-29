@@ -155,6 +155,7 @@ ProjectConfig project_from_json(const nlohmann::json& object) {
     project.claims_auth_url = json_string(object, "claimsAuthUrl");
     project.discord = json_string(object, "discord");
     project.worktree_links = json_string_array(object, "worktreeLinks");
+    project.worktree_copies = json_string_array(object, "worktreeCopies");
     project.decompiler_dir = json_string(object, "decompilerDir");
     project.prepare_command = json_string(object, "prepareCommand");
     project.context_command = json_string(object, "contextCommand");
@@ -278,6 +279,9 @@ void ProjectConfig::overlay_nonempty(const ProjectConfig& other) {
     take_opt(discord, other.discord);
     if (other.worktree_links) {
         worktree_links = other.worktree_links;
+    }
+    if (other.worktree_copies) {
+        worktree_copies = other.worktree_copies;
     }
     take_opt(decompiler_dir, other.decompiler_dir);
     take_opt(prepare_command, other.prepare_command);

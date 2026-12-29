@@ -1,0 +1,1234 @@
+#include "chaos/queue.hpp"
+
+#include "chaos/util.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <ctime>
+#include <sstream>
+#include <thread>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace chaos {
+namespace {
+
+std::filesystem::path git_program() {
+    if (const auto found = which_cmd("git")) {
+        return *found;
+    }
+    return path_from_utf8("git");
+}
+
+CommandOutput git(const std::filesystem::path& repo, const std::vector<std::string>& args) {
+    std::vector<std::string> full = {"-C", path_to_utf8(repo)};
+    full.insert(full.end(), args.begin(), args.end());
+    return run_command(git_program(), full, nullptr, false);
+}
+
+bool retryable_io_error() {
+#ifdef _WIN32
+    const DWORD code = GetLastError();
+    return code == ERROR_SHARING_VIOLATION || code == ERROR_LOCK_VIOLATION || code == ERROR_ACCESS_DENIED || code == ERROR_USER_MAPPED_FILE;
+#else
+    return false;
+#endif
+}
+
+template <typename Fn>
+auto retry_io(Fn&& fn) -> decltype(fn()) {
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        auto result = fn();
+        if (result) {
+            return result;
+        }
+        if (attempt + 1 < 12) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25 * (attempt + 1)));
+        }
+        (void)retryable_io_error;
+    }
+    return fn();
+}
+
+std::string json_escape_dump(const nlohmann::json& value) { return value.dump(2) + "\n"; }
+
+nlohmann::json job_to_json(const QueueJob& job) {
+    nlohmann::json ids = nlohmann::json::array();
+    for (const auto& id : job.function_ids) {
+        ids.push_back(id);
+    }
+    nlohmann::json out = {{"id", job.id},
+                          {"ids", std::move(ids)},
+                          {"function", job.function},
+                          {"module", job.module},
+                          {"addr", job.addr},
+                          {"addrHex", format_hex(job.addr)},
+                          {"agent", job.agent},
+                          {"model", job.model},
+                          {"worktree", job.worktree},
+                          {"branch", job.branch},
+                          {"pid", job.pid},
+                          {"status", job_status_str(job.status)},
+                          {"startedAt", job.started_at},
+                          {"endedAt", job.ended_at},
+                          {"logPath", job.log_path},
+                          {"promptPath", job.prompt_path},
+                          {"commit", job.commit},
+                          {"startSha", job.start_sha},
+                          {"error", job.error},
+                          {"exitCode", job.exit_code}};
+    if (job.started_at != 0) {
+        out["startedAtIso"] = iso_utc_from_ms(job.started_at);
+    }
+    if (job.ended_at != 0) {
+        out["endedAtIso"] = iso_utc_from_ms(job.ended_at);
+    }
+    return out;
+}
+
+QueueJob job_from_json(const nlohmann::json& object) {
+    QueueJob job;
+    job.id = object.value("id", "");
+    if (object.contains("ids") && object.at("ids").is_array()) {
+        for (const auto& item : object.at("ids")) {
+            if (item.is_string()) {
+                job.function_ids.push_back(item.get<std::string>());
+            }
+        }
+    }
+    job.function = object.value("function", "");
+    job.module = object.value("module", "");
+    job.addr = object.value("addr", static_cast<std::uint64_t>(0));
+    job.agent = object.value("agent", "");
+    job.model = object.value("model", "");
+    job.worktree = object.value("worktree", "");
+    job.branch = object.value("branch", "");
+    job.pid = object.value("pid", static_cast<std::uint64_t>(0));
+    job.status = parse_job_status(object.value("status", "queued")).value_or(JobStatus::Queued);
+    job.started_at = object.value("startedAt", static_cast<std::uint64_t>(0));
+    job.ended_at = object.value("endedAt", static_cast<std::uint64_t>(0));
+    job.log_path = object.value("logPath", "");
+    job.prompt_path = object.value("promptPath", "");
+    job.commit = object.value("commit", "");
+    job.start_sha = object.value("startSha", "");
+    job.error = object.value("error", "");
+    job.exit_code = object.value("exitCode", 0);
+    return job;
+}
+
+void add_ids_from_state(const RunState& state, std::unordered_set<std::string>& skip, bool include_failed) {
+    for (const auto& job : state.jobs) {
+        const bool hold = job_status_holds_function(job.status);
+        const bool failed = job.status == JobStatus::Failed || job.status == JobStatus::Timeout;
+        if (!hold && !(include_failed && failed)) {
+            continue;
+        }
+        for (const auto& id : job.function_ids) {
+            skip.insert(id);
+        }
+        skip.insert(job.module + ":0x" + format_hex(job.addr));
+    }
+}
+
+std::optional<std::string> parse_branch_function_id(std::string_view branch) {
+    const std::string text(branch);
+    const auto slash = text.rfind('/');
+    const std::string leaf = slash == std::string::npos ? text : text.substr(slash + 1);
+    const auto marker = leaf.rfind("-0x");
+    if (marker == std::string::npos) {
+        return std::nullopt;
+    }
+    std::string module = leaf.substr(0, marker);
+    std::string addr = leaf.substr(marker + 1);
+    const auto batch = addr.find("-b");
+    if (batch != std::string::npos) {
+        addr = addr.substr(0, batch);
+    }
+    if (module.empty() || addr.size() < 3) {
+        return std::nullopt;
+    }
+    return module + ":" + addr;
+}
+
+bool commits_are_saved(const std::filesystem::path& checkout, const std::filesystem::path& worktree) {
+    auto head = git_rev_parse(worktree, "HEAD");
+    if (!head) {
+        return true;
+    }
+    const auto contained = git(checkout, {"branch", "--contains", head.value()});
+    if (!contained.ok()) {
+        return false;
+    }
+    return !trim_copy(contained.out).empty();
+}
+
+}  // namespace
+
+const char* job_status_str(JobStatus status) {
+    switch (status) {
+    case JobStatus::Queued:
+        return "queued";
+    case JobStatus::Running:
+        return "running";
+    case JobStatus::Matched:
+        return "matched";
+    case JobStatus::Failed:
+        return "failed";
+    case JobStatus::Timeout:
+        return "timeout";
+    case JobStatus::NeedsMerge:
+        return "needs_merge";
+    }
+    return "queued";
+}
+
+std::optional<JobStatus> parse_job_status(std::string_view text) {
+    const std::string lower = ascii_lower(trim_copy(text));
+    if (lower == "queued") {
+        return JobStatus::Queued;
+    }
+    if (lower == "running") {
+        return JobStatus::Running;
+    }
+    if (lower == "matched") {
+        return JobStatus::Matched;
+    }
+    if (lower == "failed") {
+        return JobStatus::Failed;
+    }
+    if (lower == "timeout") {
+        return JobStatus::Timeout;
+    }
+    if (lower == "needs_merge" || lower == "needs-merge") {
+        return JobStatus::NeedsMerge;
+    }
+    return std::nullopt;
+}
+
+bool job_status_terminal(JobStatus status) {
+    return status == JobStatus::Matched || status == JobStatus::Failed || status == JobStatus::Timeout || status == JobStatus::NeedsMerge;
+}
+
+bool job_status_holds_function(JobStatus status) {
+    return status == JobStatus::Queued || status == JobStatus::Running || status == JobStatus::Matched || status == JobStatus::NeedsMerge;
+}
+
+std::vector<std::string> split_csv(std::string_view text) {
+    std::vector<std::string> out;
+    std::string current;
+    for (char ch : text) {
+        if (ch == ',') {
+            const std::string item = trim_copy(current);
+            if (!item.empty()) {
+                out.push_back(item);
+            }
+            current.clear();
+        } else {
+            current.push_back(ch);
+        }
+    }
+    const std::string item = trim_copy(current);
+    if (!item.empty()) {
+        out.push_back(item);
+    }
+    return out;
+}
+
+std::optional<std::uint64_t> parse_duration_ms(std::string_view text) {
+    const std::string raw = ascii_lower(trim_copy(text));
+    if (raw.empty()) {
+        return std::nullopt;
+    }
+    std::size_t index = 0;
+    while (index < raw.size() && (std::isdigit(static_cast<unsigned char>(raw[index])) || raw[index] == '.')) {
+        ++index;
+    }
+    if (index == 0) {
+        return std::nullopt;
+    }
+    double value = 0;
+    try {
+        value = std::stod(raw.substr(0, index));
+    } catch (...) {
+        return std::nullopt;
+    }
+    if (value < 0) {
+        return std::nullopt;
+    }
+    const std::string unit = raw.substr(index);
+    double ms = 0;
+    if (unit.empty() || unit == "s" || unit == "sec" || unit == "secs" || unit == "second" || unit == "seconds") {
+        ms = value * 1000.0;
+    } else if (unit == "ms" || unit == "msec") {
+        ms = value;
+    } else if (unit == "m" || unit == "min" || unit == "mins" || unit == "minute" || unit == "minutes") {
+        ms = value * 60.0 * 1000.0;
+    } else if (unit == "h" || unit == "hr" || unit == "hrs" || unit == "hour" || unit == "hours") {
+        ms = value * 60.0 * 60.0 * 1000.0;
+    } else if (unit == "d" || unit == "day" || unit == "days") {
+        ms = value * 24.0 * 60.0 * 60.0 * 1000.0;
+    } else {
+        return std::nullopt;
+    }
+    return static_cast<std::uint64_t>(ms);
+}
+
+std::optional<std::uint64_t> parse_until_ms(std::string_view text, std::uint64_t now_ms) {
+    if (const auto duration = parse_duration_ms(text)) {
+        return now_ms + *duration;
+    }
+    const std::string raw = trim_copy(text);
+    std::tm tm{};
+    const char* formats[] = {"%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"};
+    for (const char* format : formats) {
+        std::istringstream in(raw);
+        in >> std::get_time(&tm, format);
+        if (!in.fail()) {
+            tm.tm_isdst = -1;
+            const bool utc = !raw.empty() && (raw.back() == 'Z' || raw.back() == 'z');
+#ifdef _WIN32
+            const std::time_t when = utc ? _mkgmtime(&tm) : std::mktime(&tm);
+#else
+            const std::time_t when = utc ? timegm(&tm) : std::mktime(&tm);
+#endif
+            if (when < 0) {
+                return std::nullopt;
+            }
+            return static_cast<std::uint64_t>(when) * 1000ULL;
+        }
+        tm = {};
+    }
+    return std::nullopt;
+}
+
+std::string iso_utc_from_ms(std::uint64_t ms) {
+    const std::time_t seconds = static_cast<std::time_t>(ms / 1000ULL);
+    std::tm tm{};
+#ifdef _WIN32
+    gmtime_s(&tm, &seconds);
+#else
+    gmtime_r(&seconds, &tm);
+#endif
+    char buffer[32];
+    std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%SZ", &tm);
+    return buffer;
+}
+
+std::string model_from_extra_args(const std::vector<std::string>& extra_args) {
+    for (std::size_t index = 0; index < extra_args.size(); ++index) {
+        const std::string& arg = extra_args[index];
+        if ((arg == "-m" || arg == "--model") && index + 1 < extra_args.size()) {
+            return extra_args[index + 1];
+        }
+        if (starts_with(arg, "--model=")) {
+            return arg.substr(8);
+        }
+        if (starts_with(arg, "-m") && arg.size() > 2 && arg[2] != '-') {
+            return arg.substr(2);
+        }
+    }
+    return {};
+}
+
+bool module_in_list(std::string_view module, const std::vector<std::string>& list) {
+    if (list.empty()) {
+        return false;
+    }
+    const std::string lower = ascii_lower(std::string(module));
+    for (const auto& item : list) {
+        if (ascii_lower(item) == lower) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<const ChaosFunction*> select_queue_functions(const std::vector<ChaosFunction>& functions,
+                                                         const std::unordered_map<std::string, std::string>& locked,
+                                                         const QueueSelectOptions& options) {
+    auto ranked = priority_rank(functions, locked, options.priority, 0);
+    std::vector<const ChaosFunction*> out;
+    for (const auto* function : ranked) {
+        if (!options.modules.empty() && !module_in_list(function->module, options.modules)) {
+            continue;
+        }
+        if (module_in_list(function->module, options.exclude_modules)) {
+            continue;
+        }
+        if (options.exclude_ids.find(function->id) != options.exclude_ids.end()) {
+            continue;
+        }
+        if (options.skip_ids.find(function->id) != options.skip_ids.end() ||
+            options.skip_ids.find(function->module + ":0x" + format_hex(function->addr)) != options.skip_ids.end()) {
+            continue;
+        }
+        out.push_back(function);
+    }
+    return out;
+}
+
+std::filesystem::path worktrees_root(const std::filesystem::path& checkout) { return checkout / agent_worktree_dir; }
+
+std::filesystem::path runs_root(const std::filesystem::path& checkout) { return worktrees_root(checkout) / "runs"; }
+
+std::filesystem::path run_dir(const std::filesystem::path& checkout, std::string_view tag) {
+    return runs_root(checkout) / sanitize_worktree_slug(tag);
+}
+
+std::filesystem::path run_state_path(const std::filesystem::path& checkout, std::string_view tag) { return run_dir(checkout, tag) / "state.json"; }
+
+std::filesystem::path run_stop_path(const std::filesystem::path& checkout, std::string_view tag) { return run_dir(checkout, tag) / "STOP"; }
+
+std::filesystem::path last_run_pointer_path() { return chaos_home() / "last-run.json"; }
+
+std::string sanitize_branch_token(std::string_view text) {
+    std::string out;
+    for (char raw : text) {
+        const auto ch = static_cast<unsigned char>(raw);
+        if (std::isalnum(ch) || ch == '-' || ch == '_' || ch == '.') {
+            out.push_back(static_cast<char>(ch));
+        } else {
+            out.push_back('-');
+        }
+    }
+    while (!out.empty() && (out.front() == '-' || out.front() == '.')) {
+        out.erase(out.begin());
+    }
+    while (!out.empty() && (out.back() == '-' || out.back() == '.')) {
+        out.pop_back();
+    }
+    if (out.empty()) {
+        return "job";
+    }
+    return out;
+}
+
+std::string job_branch_name(std::string_view tag, const QueueJob& job) {
+    std::string leaf = sanitize_branch_token(job.module) + "-0x" + format_hex(job.addr);
+    if (job.function_ids.size() > 1) {
+        leaf += "-b" + std::to_string(job.function_ids.size());
+    }
+    return "lagoon/" + sanitize_branch_token(tag) + "/" + leaf;
+}
+
+Result<void> write_text_file_retry(const std::filesystem::path& path, std::string_view text) {
+    return retry_io([&]() { return write_text_file(path, text); });
+}
+
+Result<std::string> read_text_file_retry(const std::filesystem::path& path) {
+    return retry_io([&]() { return read_text_file(path); });
+}
+
+Result<void> save_run_state(const RunState& state) {
+    const auto checkout = path_from_utf8(state.checkout);
+    const auto path = run_state_path(checkout, state.tag);
+    const auto tmp = path_from_utf8(path_to_utf8(path) + ".tmp");
+    auto wrote = write_text_file_retry(tmp, run_state_to_json(state));
+    if (!wrote) {
+        return wrote;
+    }
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        std::error_code error;
+#ifdef _WIN32
+        if (MoveFileExW(tmp.wstring().c_str(), path.wstring().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            return Result<void>::success();
+        }
+#else
+        std::filesystem::rename(tmp, path, error);
+        if (!error) {
+            return Result<void>::success();
+        }
+#endif
+        std::this_thread::sleep_for(std::chrono::milliseconds(25 * (attempt + 1)));
+    }
+    return Result<void>::failure("cannot replace " + path_to_utf8(path));
+}
+
+Result<RunState> load_run_state(const std::filesystem::path& checkout, std::string_view tag) {
+    auto text = read_text_file_retry(run_state_path(checkout, tag));
+    if (!text) {
+        return Result<RunState>::failure("no run state at " + path_to_utf8(run_state_path(checkout, tag)));
+    }
+    return run_state_from_json(text.value());
+}
+
+Result<void> write_last_run_pointer(const std::filesystem::path& checkout, std::string_view tag) {
+    nlohmann::json out = {{"checkout", path_to_utf8(checkout)}, {"tag", std::string(tag)}, {"statePath", path_to_utf8(run_state_path(checkout, tag))}};
+    return write_text_file_retry(last_run_pointer_path(), json_escape_dump(out));
+}
+
+std::optional<std::pair<std::filesystem::path, std::string>> read_last_run_pointer() {
+    auto text = read_text_file_retry(last_run_pointer_path());
+    if (!text) {
+        return std::nullopt;
+    }
+    try {
+        const auto parsed = nlohmann::json::parse(text.value());
+        const auto checkout = parsed.value("checkout", "");
+        const auto tag = parsed.value("tag", "");
+        if (checkout.empty() || tag.empty()) {
+            return std::nullopt;
+        }
+        return std::make_pair(path_from_utf8(checkout), tag);
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+Result<std::pair<std::filesystem::path, std::string>> resolve_run_target(const std::filesystem::path* checkout, std::string_view tag) {
+    std::filesystem::path resolved_checkout;
+    std::string resolved_tag(tag);
+    if (checkout != nullptr) {
+        resolved_checkout = *checkout;
+    }
+    if (resolved_checkout.empty() || resolved_tag.empty()) {
+        if (const auto last = read_last_run_pointer()) {
+            if (resolved_checkout.empty()) {
+                resolved_checkout = last->first;
+            }
+            if (resolved_tag.empty()) {
+                resolved_tag = last->second;
+            }
+        }
+    }
+    if (resolved_checkout.empty()) {
+        if (const auto found = product_env("LOCAL_REPO")) {
+            resolved_checkout = path_from_utf8(trim_copy(*found));
+        }
+    }
+    if (resolved_checkout.empty()) {
+        resolved_checkout = std::filesystem::current_path();
+    }
+    if (resolved_tag.empty()) {
+        std::error_code error;
+        if (std::filesystem::is_directory(runs_root(resolved_checkout), error)) {
+            std::filesystem::file_time_type newest{};
+            for (const auto& entry : std::filesystem::directory_iterator(runs_root(resolved_checkout), error)) {
+                if (!entry.is_directory()) {
+                    continue;
+                }
+                const auto state = entry.path() / "state.json";
+                if (!std::filesystem::is_regular_file(state, error)) {
+                    continue;
+                }
+                const auto stamp = std::filesystem::last_write_time(state, error);
+                if (resolved_tag.empty() || stamp > newest) {
+                    newest = stamp;
+                    resolved_tag = path_to_utf8(entry.path().filename());
+                }
+            }
+        }
+    }
+    if (resolved_tag.empty()) {
+        return Result<std::pair<std::filesystem::path, std::string>>::failure("no Lagoon run found; start one with `lagoon run`");
+    }
+    return std::make_pair(resolved_checkout, resolved_tag);
+}
+
+RunCounts count_jobs(const RunState& state) {
+    RunCounts counts;
+    for (const auto& job : state.jobs) {
+        switch (job.status) {
+        case JobStatus::Queued:
+            ++counts.queued;
+            break;
+        case JobStatus::Running:
+            ++counts.running;
+            break;
+        case JobStatus::Matched:
+            ++counts.matched;
+            break;
+        case JobStatus::Failed:
+            ++counts.failed;
+            break;
+        case JobStatus::Timeout:
+            ++counts.timeout;
+            break;
+        case JobStatus::NeedsMerge:
+            ++counts.needs_merge;
+            break;
+        }
+    }
+    return counts;
+}
+
+std::string run_state_to_json(const RunState& state) {
+    nlohmann::json jobs = nlohmann::json::array();
+    for (const auto& job : state.jobs) {
+        jobs.push_back(job_to_json(job));
+    }
+    const auto counts = count_jobs(state);
+    nlohmann::json out = {{"version", state.version},
+                          {"tag", state.tag},
+                          {"status", state.status},
+                          {"checkout", state.checkout},
+                          {"agent", state.agent},
+                          {"mode", state.mode},
+                          {"priority", state.priority},
+                          {"parallel", state.parallel},
+                          {"batch", state.batch},
+                          {"maxJobs", state.max_jobs},
+                          {"timeoutMs", state.timeout_ms},
+                          {"untilMs", state.until_ms},
+                          {"headless", state.headless},
+                          {"integrate", state.integrate},
+                          {"integrateBranch", state.integrate_branch},
+                          {"push", state.push},
+                          {"modules", state.modules},
+                          {"excludeModules", state.exclude_modules},
+                          {"excludeIds", state.exclude_ids},
+                          {"startedAt", state.started_at},
+                          {"updatedAt", state.updated_at},
+                          {"supervisorPid", state.supervisor_pid},
+                          {"queueHead", state.queue_head},
+                          {"counts",
+                           {{"queued", counts.queued},
+                            {"running", counts.running},
+                            {"matched", counts.matched},
+                            {"failed", counts.failed},
+                            {"timeout", counts.timeout},
+                            {"needs_merge", counts.needs_merge}}},
+                          {"jobs", std::move(jobs)}};
+    return json_escape_dump(out);
+}
+
+Result<RunState> run_state_from_json(std::string_view text) {
+    try {
+        const auto parsed = nlohmann::json::parse(text);
+        if (!parsed.is_object()) {
+            return Result<RunState>::failure("run state is not an object");
+        }
+        RunState state;
+        state.version = parsed.value("version", 1);
+        state.tag = parsed.value("tag", "");
+        state.status = parsed.value("status", "running");
+        state.checkout = parsed.value("checkout", "");
+        state.agent = parsed.value("agent", "");
+        state.mode = parsed.value("mode", "run");
+        state.priority = parsed.value("priority", "smallest");
+        state.parallel = parsed.value("parallel", 1);
+        state.batch = parsed.value("batch", 1);
+        state.max_jobs = parsed.value("maxJobs", 0);
+        state.timeout_ms = parsed.value("timeoutMs", static_cast<std::uint64_t>(0));
+        state.until_ms = parsed.value("untilMs", static_cast<std::uint64_t>(0));
+        state.headless = parsed.value("headless", true);
+        state.integrate = parsed.value("integrate", false);
+        state.integrate_branch = parsed.value("integrateBranch", "");
+        state.push = parsed.value("push", false);
+        if (parsed.contains("modules") && parsed.at("modules").is_array()) {
+            for (const auto& item : parsed.at("modules")) {
+                if (item.is_string()) {
+                    state.modules.push_back(item.get<std::string>());
+                }
+            }
+        }
+        if (parsed.contains("excludeModules") && parsed.at("excludeModules").is_array()) {
+            for (const auto& item : parsed.at("excludeModules")) {
+                if (item.is_string()) {
+                    state.exclude_modules.push_back(item.get<std::string>());
+                }
+            }
+        }
+        if (parsed.contains("excludeIds") && parsed.at("excludeIds").is_array()) {
+            for (const auto& item : parsed.at("excludeIds")) {
+                if (item.is_string()) {
+                    state.exclude_ids.push_back(item.get<std::string>());
+                }
+            }
+        }
+        state.started_at = parsed.value("startedAt", static_cast<std::uint64_t>(0));
+        state.updated_at = parsed.value("updatedAt", static_cast<std::uint64_t>(0));
+        state.supervisor_pid = parsed.value("supervisorPid", static_cast<std::uint64_t>(0));
+        if (parsed.contains("queueHead") && parsed.at("queueHead").is_array()) {
+            for (const auto& item : parsed.at("queueHead")) {
+                if (item.is_string()) {
+                    state.queue_head.push_back(item.get<std::string>());
+                }
+            }
+        }
+        if (parsed.contains("jobs") && parsed.at("jobs").is_array()) {
+            for (const auto& item : parsed.at("jobs")) {
+                if (item.is_object()) {
+                    state.jobs.push_back(job_from_json(item));
+                }
+            }
+        }
+        return state;
+    } catch (const std::exception& error) {
+        return Result<RunState>::failure(std::string("parse run state: ") + error.what());
+    }
+}
+
+std::string status_to_json(const RunState& state, std::uint64_t now_ms) {
+    const auto counts = count_jobs(state);
+    const std::uint64_t elapsed = state.started_at == 0 || now_ms < state.started_at ? 0 : now_ms - state.started_at;
+    const double hours = elapsed == 0 ? 0.0 : static_cast<double>(elapsed) / 3600000.0;
+    const double rate = hours <= 0.0 ? 0.0 : static_cast<double>(counts.matched) / hours;
+    nlohmann::json running = nlohmann::json::array();
+    nlohmann::json recent = nlohmann::json::array();
+    nlohmann::json errors = nlohmann::json::array();
+    nlohmann::json queue_head = nlohmann::json::array();
+    std::vector<const QueueJob*> matched;
+    for (const auto& job : state.jobs) {
+        if (job.status == JobStatus::Running) {
+            nlohmann::json row = job_to_json(job);
+            row["elapsedMs"] = job.started_at == 0 || now_ms < job.started_at ? 0 : now_ms - job.started_at;
+            row["alive"] = process_is_running(job.pid);
+            running.push_back(std::move(row));
+        }
+        if (job.status == JobStatus::Matched || job.status == JobStatus::NeedsMerge) {
+            matched.push_back(&job);
+        }
+        if (!job.error.empty()) {
+            errors.push_back({{"id", job.id}, {"status", job_status_str(job.status)}, {"error", job.error}});
+        }
+        if (job.status == JobStatus::Queued && queue_head.size() < 8) {
+            queue_head.push_back({{"id", job.id}, {"ids", job.function_ids}, {"function", job.function}});
+        }
+    }
+    if (queue_head.empty()) {
+        for (const auto& id : state.queue_head) {
+            if (queue_head.size() >= 8) {
+                break;
+            }
+            queue_head.push_back({{"id", id}});
+        }
+    }
+    std::sort(matched.begin(), matched.end(), [](const QueueJob* lhs, const QueueJob* rhs) { return lhs->ended_at > rhs->ended_at; });
+    for (std::size_t index = 0; index < matched.size() && index < 8; ++index) {
+        recent.push_back({{"id", matched[index]->id},
+                          {"ids", matched[index]->function_ids},
+                          {"function", matched[index]->function},
+                          {"commit", matched[index]->commit},
+                          {"branch", matched[index]->branch},
+                          {"status", job_status_str(matched[index]->status)}});
+    }
+    nlohmann::json out = {{"tag", state.tag},
+                          {"status", state.status},
+                          {"checkout", state.checkout},
+                          {"agent", state.agent},
+                          {"priority", state.priority},
+                          {"parallel", state.parallel},
+                          {"elapsedMs", elapsed},
+                          {"supervisorPid", state.supervisor_pid},
+                          {"supervisorAlive", process_is_running(state.supervisor_pid)},
+                          {"counts",
+                           {{"queued", counts.queued},
+                            {"running", counts.running},
+                            {"matched", counts.matched},
+                            {"failed", counts.failed},
+                            {"timeout", counts.timeout},
+                            {"needs_merge", counts.needs_merge}}},
+                          {"matchesPerHour", rate},
+                          {"running", std::move(running)},
+                          {"recentMatches", std::move(recent)},
+                          {"queueHead", std::move(queue_head)},
+                          {"errors", std::move(errors)},
+                          {"statePath", path_to_utf8(run_state_path(path_from_utf8(state.checkout), state.tag))}};
+    return json_escape_dump(out);
+}
+
+std::string jobs_to_json(const RunState& state) {
+    nlohmann::json jobs = nlohmann::json::array();
+    for (const auto& job : state.jobs) {
+        jobs.push_back(job_to_json(job));
+    }
+    nlohmann::json out = {{"tag", state.tag}, {"jobs", std::move(jobs)}};
+    return json_escape_dump(out);
+}
+
+std::string format_status_text(const RunState& state, std::uint64_t now_ms) {
+    const auto counts = count_jobs(state);
+    const std::uint64_t elapsed = state.started_at == 0 || now_ms < state.started_at ? 0 : now_ms - state.started_at;
+    std::ostringstream out;
+    out << "tag:        " << state.tag << "\n";
+    out << "status:     " << state.status << "\n";
+    out << "agent:      " << state.agent << "\n";
+    out << "priority:   " << state.priority << "\n";
+    out << "parallel:   " << state.parallel << "\n";
+    out << "elapsed:    " << (elapsed / 1000ULL) << "s\n";
+    out << "running:    " << counts.running << "\n";
+    out << "matched:    " << counts.matched << "\n";
+    out << "failed:     " << counts.failed << "\n";
+    out << "timeout:    " << counts.timeout << "\n";
+    out << "needs_merge:" << counts.needs_merge << "\n";
+    out << "queued:     " << counts.queued << "\n";
+    for (const auto& job : state.jobs) {
+        if (job.status != JobStatus::Running) {
+            continue;
+        }
+        const std::uint64_t job_elapsed = job.started_at == 0 || now_ms < job.started_at ? 0 : now_ms - job.started_at;
+        out << "  " << job.id << "  " << job.function << "  pid=" << job.pid << "  " << (job_elapsed / 1000ULL) << "s  " << job.worktree << "\n";
+    }
+    return out.str();
+}
+
+std::string format_jobs_text(const RunState& state) {
+    std::ostringstream out;
+    for (const auto& job : state.jobs) {
+        out << job.id << "  " << job_status_str(job.status) << "  " << job.function << "  " << job.module << "  " << job.branch << "  " << job.commit
+            << "\n";
+    }
+    return out.str();
+}
+
+std::unordered_set<std::string> collect_skip_function_ids(const std::filesystem::path& checkout, const RunState* current) {
+    std::unordered_set<std::string> skip;
+    if (current != nullptr) {
+        add_ids_from_state(*current, skip, false);
+        for (const auto& job : current->jobs) {
+            if (job.status == JobStatus::Failed || job.status == JobStatus::Timeout) {
+                for (const auto& id : job.function_ids) {
+                    skip.insert(id);
+                }
+            }
+        }
+    }
+    std::error_code error;
+    if (std::filesystem::is_directory(runs_root(checkout), error)) {
+        for (const auto& entry : std::filesystem::directory_iterator(runs_root(checkout), error)) {
+            const auto state_path = entry.path() / "state.json";
+            auto loaded = load_run_state(checkout, path_to_utf8(entry.path().filename()));
+            if (!loaded) {
+                continue;
+            }
+            if (current != nullptr && loaded.value().tag == current->tag) {
+                continue;
+            }
+            add_ids_from_state(loaded.value(), skip, false);
+        }
+    }
+    const auto branches = git(checkout, {"for-each-ref", "--format=%(refname:short)", "refs/heads/lagoon"});
+    if (branches.ok()) {
+        std::istringstream in(branches.out);
+        std::string line;
+        while (std::getline(in, line)) {
+            line = trim_copy(line);
+            if (line.empty()) {
+                continue;
+            }
+            if (const auto id = parse_branch_function_id(line)) {
+                skip.insert(*id);
+            }
+        }
+    }
+    return skip;
+}
+
+Result<std::string> git_rev_parse(const std::filesystem::path& repo, std::string_view rev) {
+    const auto ran = git(repo, {"rev-parse", std::string(rev)});
+    if (!ran.ok()) {
+        return Result<std::string>::failure("git rev-parse " + std::string(rev) + " failed in " + path_to_utf8(repo));
+    }
+    return trim_copy(ran.out);
+}
+
+std::vector<std::string> worktree_ignore_paths(const std::filesystem::path& checkout, const ProjectConfig& project) {
+    std::vector<std::string> ignores = {".grok", ".lagoon-worktrees"};
+    const auto resolved = ProjectConfig::resolve_for_prompt(project, &checkout);
+    if (resolved.worktree_links) {
+        ignores.insert(ignores.end(), resolved.worktree_links->begin(), resolved.worktree_links->end());
+    } else {
+        ignores.emplace_back("extracted");
+        ignores.emplace_back("build");
+    }
+    for (const auto& copy : configured_worktree_copies(checkout)) {
+        ignores.push_back(copy);
+    }
+    return ignores;
+}
+
+namespace {
+
+std::string porcelain_path(std::string line) {
+    line = trim_copy(std::move(line));
+    if (line.size() < 4) {
+        return line;
+    }
+    std::string path = trim_copy(line.substr(3));
+    const auto arrow = path.find(" -> ");
+    if (arrow != std::string::npos) {
+        path = trim_copy(path.substr(arrow + 4));
+    }
+    if (path.size() >= 2 && path.front() == '"' && path.back() == '"') {
+        path = path.substr(1, path.size() - 2);
+    }
+    for (char& ch : path) {
+        if (ch == '\\') {
+            ch = '/';
+        }
+    }
+    while (!path.empty() && path.back() == '/') {
+        path.pop_back();
+    }
+    return path;
+}
+
+bool path_is_ignored(std::string_view path, const std::vector<std::string>& ignore_paths) {
+    for (auto ignore : ignore_paths) {
+        ignore = trim_copy(ignore);
+        for (char& ch : ignore) {
+            if (ch == '\\') {
+                ch = '/';
+            }
+        }
+        while (!ignore.empty() && ignore.back() == '/') {
+            ignore.pop_back();
+        }
+        if (ignore.empty()) {
+            continue;
+        }
+        if (path == ignore || starts_with(std::string(path), ignore + "/")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+bool git_worktree_dirty(const std::filesystem::path& worktree, const std::vector<std::string>& ignore_paths) {
+    const auto ran = git(worktree, {"status", "--porcelain"});
+    if (!ran.ok()) {
+        return true;
+    }
+    std::istringstream in(ran.out);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (trim_copy(line).empty()) {
+            continue;
+        }
+        if (path_is_ignored(porcelain_path(line), ignore_paths)) {
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+Result<std::vector<std::string>> git_new_commits(const std::filesystem::path& worktree, std::string_view start_sha) {
+    std::vector<std::string> args = {"rev-list", "--reverse"};
+    if (!start_sha.empty()) {
+        args.push_back(std::string(start_sha) + "..HEAD");
+    } else {
+        args.push_back("HEAD");
+    }
+    const auto ran = git(worktree, args);
+    if (!ran.ok()) {
+        return Result<std::vector<std::string>>::failure("git rev-list failed in " + path_to_utf8(worktree));
+    }
+    std::vector<std::string> commits;
+    std::istringstream in(ran.out);
+    std::string line;
+    while (std::getline(in, line)) {
+        line = trim_copy(line);
+        if (!line.empty()) {
+            commits.push_back(line);
+        }
+    }
+    return commits;
+}
+
+namespace {
+
+Result<void> ensure_named_branch(const std::filesystem::path& repo, std::string_view branch, std::string_view commit) {
+    const auto exists = git(repo, {"show-ref", "--verify", "--quiet", "refs/heads/" + std::string(branch)});
+    if (exists.ok()) {
+        const auto current = git_rev_parse(repo, std::string(branch));
+        if (current && current.value() == commit) {
+            return Result<void>::success();
+        }
+        const auto ancestor = git(repo, {"merge-base", "--is-ancestor", current ? current.value() : std::string(branch), std::string(commit)});
+        if (!ancestor.ok()) {
+            return Result<void>::failure("branch " + std::string(branch) + " exists and is not a fast-forward");
+        }
+    }
+    const auto updated = git(repo, {"branch", "-f", std::string(branch), std::string(commit)});
+    if (!updated.ok()) {
+        const auto created = git(repo, {"branch", std::string(branch), std::string(commit)});
+        if (!created.ok()) {
+            return Result<void>::failure("cannot save branch " + std::string(branch));
+        }
+    }
+    return Result<void>::success();
+}
+
+Result<std::filesystem::path> ensure_integrate_worktree(const std::filesystem::path& checkout, std::string_view tag, std::string_view branch) {
+    const auto path = worktrees_root(checkout) / ("integrate-" + sanitize_worktree_slug(tag));
+    std::error_code error;
+    if (std::filesystem::is_directory(path, error)) {
+        const auto current = git(path, {"rev-parse", "--abbrev-ref", "HEAD"});
+        if (current.ok() && trim_copy(current.out) == branch) {
+            return path;
+        }
+        const auto switched = git(path, {"checkout", std::string(branch)});
+        if (!switched.ok()) {
+            return Result<std::filesystem::path>::failure("cannot checkout integrate branch " + std::string(branch));
+        }
+        return path;
+    }
+    std::filesystem::create_directories(worktrees_root(checkout), error);
+    const auto exists = git(checkout, {"show-ref", "--verify", "--quiet", "refs/heads/" + std::string(branch)});
+    CommandOutput added;
+    if (exists.ok()) {
+        added = git(checkout, {"worktree", "add", path_to_utf8(path), std::string(branch)});
+    } else {
+        added = git(checkout, {"worktree", "add", "-b", std::string(branch), path_to_utf8(path)});
+    }
+    if (!added.ok()) {
+        return Result<std::filesystem::path>::failure("cannot create integrate worktree for " + std::string(branch));
+    }
+    return path;
+}
+
+bool verify_job(const std::filesystem::path& worktree, const ProjectConfig& project, const QueueJob& job) {
+    if (!project.verify_command || trim_copy(*project.verify_command).empty()) {
+        return true;
+    }
+    ChaosFunction function;
+    function.id = job.function_ids.empty() ? job.function : job.function_ids.front();
+    function.name = job.function;
+    function.module = job.module;
+    function.addr = job.addr;
+    const std::string command = fill_template(*project.verify_command, project, function);
+    const auto ran = run_shell_command(command, &worktree, false);
+    return ran.ok();
+}
+
+}  // namespace
+
+Result<CollectResult> collect_job_result(const std::filesystem::path& checkout, QueueJob& job, const ProjectConfig& project, std::string_view run_tag,
+                                         std::string_view integrate_branch, bool push) {
+    CollectResult result;
+    if (job.worktree.empty()) {
+        result.status = JobStatus::Failed;
+        result.error = "job has no worktree";
+        return result;
+    }
+    const auto worktree = path_from_utf8(job.worktree);
+    std::error_code error;
+    if (!std::filesystem::is_directory(worktree, error)) {
+        result.status = JobStatus::Failed;
+        result.error = "worktree missing: " + job.worktree;
+        return result;
+    }
+    const auto ignores = worktree_ignore_paths(checkout, project);
+    result.dirty = git_worktree_dirty(worktree, ignores);
+    auto commits = git_new_commits(worktree, job.start_sha);
+    if (!commits) {
+        result.status = JobStatus::Failed;
+        result.error = commits.message();
+        return result;
+    }
+    if (commits.value().empty()) {
+        result.status = result.dirty ? JobStatus::NeedsMerge : JobStatus::Failed;
+        result.error = result.dirty ? "uncommitted changes and no new commits" : "no new commits";
+        return result;
+    }
+    auto head = git_rev_parse(worktree, "HEAD");
+    if (!head) {
+        result.status = JobStatus::Failed;
+        result.error = head.message();
+        return result;
+    }
+    job.commit = head.value();
+    result.commit = head.value();
+    if (job.branch.empty()) {
+        job.branch = job_branch_name("run", job);
+    }
+    auto saved = ensure_named_branch(checkout, job.branch, job.commit);
+    if (!saved) {
+        result.status = JobStatus::NeedsMerge;
+        result.branch = job.branch;
+        result.error = saved.message();
+        return result;
+    }
+    result.branch = job.branch;
+    bool verified = verify_job(worktree, project, job);
+    if (!verified) {
+        result.status = JobStatus::NeedsMerge;
+        result.error = "verify failed";
+        return result;
+    }
+    if (!integrate_branch.empty()) {
+        const std::string integrate_tag = run_tag.empty() ? std::string("run") : std::string(run_tag);
+        auto integrate = ensure_integrate_worktree(checkout, integrate_tag, integrate_branch);
+        if (!integrate) {
+            result.status = JobStatus::NeedsMerge;
+            result.error = integrate.message();
+            return result;
+        }
+        const auto before = git_rev_parse(integrate.value(), "HEAD");
+        bool pick_ok = true;
+        for (const auto& commit : commits.value()) {
+            const auto picked = git(integrate.value(), {"cherry-pick", "--allow-empty", commit});
+            if (!picked.ok()) {
+                pick_ok = false;
+                break;
+            }
+        }
+        if (!pick_ok) {
+            (void)git(integrate.value(), {"cherry-pick", "--abort"});
+            if (before) {
+                (void)git(integrate.value(), {"reset", "--hard", before.value()});
+            }
+            result.status = JobStatus::NeedsMerge;
+            result.error = "cherry-pick conflict onto " + std::string(integrate_branch);
+            return result;
+        }
+        if (!verify_job(integrate.value(), project, job)) {
+            if (before) {
+                (void)git(integrate.value(), {"reset", "--hard", before.value()});
+            }
+            result.status = JobStatus::NeedsMerge;
+            result.error = "verify failed on integrate branch";
+            return result;
+        }
+    }
+    if (push) {
+        const auto pushed = git(checkout, {"push", "origin", job.branch});
+        if (!pushed.ok()) {
+            result.status = JobStatus::NeedsMerge;
+            result.error = "push failed for " + job.branch;
+            return result;
+        }
+        if (!integrate_branch.empty()) {
+            const auto pushed_integrate = git(checkout, {"push", "origin", std::string(integrate_branch)});
+            if (!pushed_integrate.ok()) {
+                result.status = JobStatus::NeedsMerge;
+                result.error = "push failed for " + std::string(integrate_branch);
+                return result;
+            }
+        }
+    }
+    result.status = result.dirty ? JobStatus::NeedsMerge : JobStatus::Matched;
+    if (result.dirty) {
+        result.error = "matched commits saved, but worktree still has uncommitted changes";
+    }
+    return result;
+}
+
+Result<void> request_stop(const std::filesystem::path& checkout, std::string_view tag, bool now) {
+    const auto dir = run_dir(checkout, tag);
+    std::error_code error;
+    std::filesystem::create_directories(dir, error);
+    return write_text_file_retry(run_stop_path(checkout, tag), now ? "now\n" : "graceful\n");
+}
+
+std::optional<std::string> read_stop_request(const std::filesystem::path& checkout, std::string_view tag) {
+    auto text = read_text_file_retry(run_stop_path(checkout, tag));
+    if (!text) {
+        return std::nullopt;
+    }
+    return trim_copy(text.value());
+}
+
+void clear_stop_request(const std::filesystem::path& checkout, std::string_view tag) {
+    std::error_code error;
+    std::filesystem::remove(run_stop_path(checkout, tag), error);
+}
+
+Result<CleanReport> clean_finished_worktrees(const std::filesystem::path& checkout, bool dry_run) {
+    CleanReport report;
+    std::unordered_set<std::string> live;
+    std::error_code error;
+    if (std::filesystem::is_directory(runs_root(checkout), error)) {
+        for (const auto& entry : std::filesystem::directory_iterator(runs_root(checkout), error)) {
+            auto loaded = load_run_state(checkout, path_to_utf8(entry.path().filename()));
+            if (!loaded) {
+                continue;
+            }
+            for (const auto& job : loaded.value().jobs) {
+                if (job.status == JobStatus::Running || job.status == JobStatus::Queued || job.status == JobStatus::NeedsMerge) {
+                    if (!job.worktree.empty()) {
+                        live.insert(job.worktree);
+                    }
+                }
+                if ((job.status == JobStatus::Matched || job.status == JobStatus::NeedsMerge) && job.worktree.empty() == false) {
+                    const auto worktree = path_from_utf8(job.worktree);
+                    if (std::filesystem::is_directory(worktree, error) && !commits_are_saved(checkout, worktree)) {
+                        live.insert(job.worktree);
+                    }
+                }
+            }
+        }
+    }
+    if (!std::filesystem::is_directory(worktrees_root(checkout), error)) {
+        return report;
+    }
+    ProjectConfig project;
+    if (const auto local = ProjectConfig::load_from_local_repo(checkout)) {
+        project = *local;
+    }
+    const auto ignores = worktree_ignore_paths(checkout, project);
+    for (const auto& entry : std::filesystem::directory_iterator(worktrees_root(checkout), error)) {
+        if (!entry.is_directory()) {
+            continue;
+        }
+        const auto name = path_to_utf8(entry.path().filename());
+        if (name == "runs" || starts_with(name, "integrate-")) {
+            continue;
+        }
+        const std::string shown = path_to_utf8(entry.path());
+        if (live.find(shown) != live.end()) {
+            report.kept.push_back(shown + " (in use)");
+            continue;
+        }
+        if (git_worktree_dirty(entry.path(), ignores)) {
+            report.kept.push_back(shown + " (dirty)");
+            continue;
+        }
+        if (!commits_are_saved(checkout, entry.path())) {
+            report.kept.push_back(shown + " (unsaved commits)");
+            continue;
+        }
+        if (dry_run) {
+            report.removed.push_back(shown);
+            continue;
+        }
+        bool removed = false;
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            const auto ran = git(checkout, {"worktree", "remove", "--force", shown});
+            if (ran.ok()) {
+                removed = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50 * (attempt + 1)));
+        }
+        if (removed) {
+            report.removed.push_back(shown);
+        } else {
+            report.kept.push_back(shown + " (remove failed)");
+        }
+    }
+    (void)git(checkout, {"worktree", "prune"});
+    return report;
+}
+
+std::optional<QueueJob*> find_job(RunState& state, std::string_view id) {
+    for (auto& job : state.jobs) {
+        if (job.id == id) {
+            return &job;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<const QueueJob*> find_job(const RunState& state, std::string_view id) {
+    for (const auto& job : state.jobs) {
+        if (job.id == id) {
+            return &job;
+        }
+    }
+    return std::nullopt;
+}
+
+}  // namespace chaos

@@ -9,9 +9,15 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <cstdint>
+#include <cstdlib>
+#include <fstream>
 #include <sstream>
+#include <unordered_set>
 
 #ifndef _WIN32
+#include <fcntl.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -843,7 +849,85 @@ Result<std::filesystem::path> prepare_agent_worktree(const std::filesystem::path
     for (const auto& rel : links) {
         symlink_shared_path(primary, worktree, rel);
     }
+    const auto copies = configured_worktree_copies(primary);
+    if (!copies.empty()) {
+        auto copied = apply_worktree_copies(primary, worktree, copies);
+        if (!copied) {
+            return Result<std::filesystem::path>::failure(copied.message());
+        }
+    }
     return worktree;
+}
+
+std::vector<std::string> configured_worktree_copies(const std::filesystem::path& primary) {
+    std::vector<std::string> copies;
+    std::unordered_set<std::string> seen;
+    auto add = [&](const std::vector<std::string>& items) {
+        for (const auto& item : items) {
+            const std::string trimmed = trim_copy(item);
+            if (trimmed.empty() || !seen.insert(trimmed).second) {
+                continue;
+            }
+            copies.push_back(trimmed);
+        }
+    };
+    if (const auto local = ProjectConfig::load_from_local_repo(primary); local && local->worktree_copies) {
+        add(*local->worktree_copies);
+    }
+    add(load_user_config(chaos_home() / "config.toml").worktree_copies);
+    return copies;
+}
+
+Result<void> apply_worktree_copies(const std::filesystem::path& primary, const std::filesystem::path& worktree,
+                                   const std::vector<std::string>& copies) {
+    for (const auto& rel_raw : copies) {
+        const std::string trimmed = trim_copy(rel_raw);
+        if (trimmed.empty()) {
+            continue;
+        }
+        const auto rel = path_from_utf8(trimmed);
+        if (!is_safe_relative_link(rel)) {
+            return Result<void>::failure("unsafe worktree copy path: " + trimmed);
+        }
+        const auto src = primary / rel;
+        const auto dst = worktree / rel;
+        std::error_code error;
+        if (!std::filesystem::exists(src, error)) {
+            continue;
+        }
+        if (dst.has_parent_path()) {
+            std::filesystem::create_directories(dst.parent_path(), error);
+            if (error) {
+                return Result<void>::failure("create " + path_to_utf8(dst.parent_path()));
+            }
+        }
+        if (std::filesystem::is_directory(src, error)) {
+            std::filesystem::copy(src, dst, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, error);
+        } else {
+            std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, error);
+        }
+        if (error) {
+            return Result<void>::failure("copy " + trimmed + " into worktree: " + error.message());
+        }
+        const auto marked = run_command(git_program(), {"-C", path_to_utf8(worktree), "update-index", "--skip-worktree", "--", trimmed}, nullptr, true);
+        if (!marked.ok()) {
+            const auto exclude = git_path(worktree, "info/exclude");
+            if (exclude) {
+                std::string existing;
+                if (auto text = read_text_file(*exclude)) {
+                    existing = text.value();
+                }
+                if (existing.find(trimmed) == std::string::npos) {
+                    if (!existing.empty() && existing.back() != '\n') {
+                        existing.push_back('\n');
+                    }
+                    existing += trimmed + "\n";
+                    (void)write_text_file(*exclude, existing);
+                }
+            }
+        }
+    }
+    return Result<void>::success();
 }
 
 std::optional<std::filesystem::path> resolve_repo_cwd(const std::string* profile_local_repo, const std::string* config_default_repo, const std::string* load_input,
@@ -905,6 +989,131 @@ std::string applescript_string(std::string_view text) {
     }
     out.push_back('"');
     return out;
+}
+
+namespace {
+
+bool extra_has_prefix_token(const std::vector<std::string>& args, std::string_view token) {
+    return !args.empty() && ascii_lower(args.front()) == ascii_lower(std::string(token));
+}
+
+bool extra_has_flag(const std::vector<std::string>& args, std::string_view flag) {
+    for (const auto& arg : args) {
+        if (arg == flag || starts_with(arg, std::string(flag) + "=")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+AgentInvoke agent_invoke(AgentKind agent, const std::filesystem::path& bin, const std::filesystem::path& prompt_path, const std::filesystem::path* cwd,
+                         const std::vector<std::string>& extra_args, GrokLaunchMode grok_mode, const std::filesystem::path* opencode_config) {
+    AgentInvoke invoke;
+    invoke.bin = bin;
+    if (cwd != nullptr) {
+        invoke.cwd = *cwd;
+    }
+    if (opencode_config != nullptr) {
+        invoke.opencode_config = path_to_utf8(*opencode_config);
+    }
+    const std::string boot = bootstrap_message(prompt_path);
+    const bool headless = grok_mode == GrokLaunchMode::Run;
+    if (agent == AgentKind::Grok) {
+        if (cwd != nullptr) {
+            invoke.args.emplace_back("--cwd");
+            invoke.args.push_back(path_to_utf8(*cwd));
+        }
+        invoke.args.insert(invoke.args.end(), extra_args.begin(), extra_args.end());
+        if (headless) {
+            invoke.args.emplace_back("--prompt-file");
+            invoke.args.push_back(path_to_utf8(prompt_path));
+            invoke.args.emplace_back("--verbatim");
+        } else {
+            invoke.args.emplace_back("--fullscreen");
+            invoke.args.emplace_back("--verbatim");
+            invoke.args.push_back(boot);
+        }
+        return invoke;
+    }
+    if (agent == AgentKind::Codex) {
+        if (headless && !extra_has_prefix_token(extra_args, "exec")) {
+            invoke.args.emplace_back("exec");
+        }
+        if (cwd != nullptr) {
+            invoke.args.emplace_back("-C");
+            invoke.args.push_back(path_to_utf8(*cwd));
+        }
+        if (headless && !extra_has_flag(extra_args, "--sandbox")) {
+            invoke.args.emplace_back("--sandbox");
+            invoke.args.emplace_back("workspace-write");
+        }
+        invoke.args.insert(invoke.args.end(), extra_args.begin(), extra_args.end());
+        invoke.args.push_back(boot);
+        return invoke;
+    }
+    if (agent == AgentKind::Claude) {
+        if (headless && !extra_has_flag(extra_args, "-p") && !extra_has_flag(extra_args, "--print")) {
+            invoke.args.emplace_back("-p");
+        }
+        invoke.args.insert(invoke.args.end(), extra_args.begin(), extra_args.end());
+        if (cwd != nullptr) {
+            invoke.args.emplace_back("--add-dir");
+            invoke.args.push_back(path_to_utf8(*cwd));
+        }
+        invoke.args.push_back(boot);
+        return invoke;
+    }
+    if (agent == AgentKind::Cursor) {
+        if (!arg_present(extra_args, "--approve-mcps")) {
+            invoke.args.emplace_back("--approve-mcps");
+        }
+        if (!arg_present(extra_args, "--trust")) {
+            invoke.args.emplace_back("--trust");
+        }
+        if (headless) {
+            if (!extra_has_flag(extra_args, "-p") && !extra_has_flag(extra_args, "--print")) {
+                invoke.args.emplace_back("-p");
+            }
+            if (!extra_has_flag(extra_args, "--force") && !extra_has_flag(extra_args, "--yolo")) {
+                invoke.args.emplace_back("--force");
+            }
+        }
+        invoke.args.insert(invoke.args.end(), extra_args.begin(), extra_args.end());
+        invoke.args.push_back(boot);
+        return invoke;
+    }
+    if (agent == AgentKind::OpenCode) {
+        std::vector<std::string> extras = extra_args;
+        if (headless) {
+            if (!extra_has_prefix_token(extras, "run")) {
+                invoke.args.emplace_back("run");
+            }
+        }
+        if (!arg_present(extra_args, "--auto")) {
+            invoke.args.emplace_back("--auto");
+        }
+        if (extra_has_prefix_token(extras, "run")) {
+            extras.erase(extras.begin());
+        }
+        invoke.args.insert(invoke.args.end(), extras.begin(), extras.end());
+        if (headless) {
+            invoke.args.push_back(boot);
+        } else {
+            invoke.args.emplace_back("--prompt");
+            invoke.args.push_back(boot);
+        }
+        return invoke;
+    }
+    invoke.args.insert(invoke.args.end(), extra_args.begin(), extra_args.end());
+    if (cwd != nullptr) {
+        invoke.args.emplace_back("--add-dir");
+        invoke.args.push_back(path_to_utf8(*cwd));
+    }
+    invoke.args.emplace_back(headless ? "--prompt" : "--prompt-interactive");
+    invoke.args.push_back(boot);
+    return invoke;
 }
 
 std::string agent_shell_command(AgentKind agent, const std::filesystem::path& bin, const std::filesystem::path& prompt_path, const std::filesystem::path* cwd,
@@ -1162,7 +1371,14 @@ Result<LaunchReport> launch_agent_with_options(const LaunchOptions& options) {
     const std::filesystem::path* preamble_primary = nullptr;
     std::filesystem::path primary_keep;
     bool isolated_worktree = false;
-    if (agent_isolate_worktrees_enabled() && options.repo_cwd) {
+    if (options.existing_worktree) {
+        effective = options.existing_worktree;
+        if (options.repo_cwd) {
+            primary_keep = *options.repo_cwd;
+            preamble_primary = &primary_keep;
+            isolated_worktree = true;
+        }
+    } else if (agent_isolate_worktrees_enabled() && options.repo_cwd) {
         const std::vector<std::string>* links = resolved_project.worktree_links ? &*resolved_project.worktree_links : nullptr;
         auto worktree = prepare_agent_worktree(*options.repo_cwd, options.handoff_tag, links);
         if (!worktree) {
@@ -1172,6 +1388,14 @@ Result<LaunchReport> launch_agent_with_options(const LaunchOptions& options) {
         preamble_primary = &primary_keep;
         effective = worktree.value();
         isolated_worktree = true;
+    } else if (effective) {
+        const auto copies = configured_worktree_copies(*effective);
+        if (!copies.empty()) {
+            auto copied = apply_worktree_copies(*effective, *effective, copies);
+            if (!copied) {
+                return Result<LaunchReport>::failure(copied.message());
+            }
+        }
     }
 
     std::vector<std::string> prepare_notes;
@@ -1220,37 +1444,269 @@ Result<LaunchReport> launch_agent_with_options(const LaunchOptions& options) {
         return Result<LaunchReport>::failure(prompt_path.message());
     }
     std::string terminal = "dry-run";
+    std::uint64_t pid = 0;
+    std::filesystem::path log_path = options.log_path;
     if (!options.dry_run) {
-        const TerminalHost resolved_host = options.terminal == TerminalHost::Auto ? detect_host() : options.terminal;
-        Result<std::string> host = Result<std::string>::failure("failed to launch terminal");
-        if (resolved_host == TerminalHost::Windows) {
-            const std::string ps_script =
-                agent_powershell_script(options.agent, agent_bin, prompt_path.value(), effective ? &*effective : nullptr, options.extra_args,
-                                        options.grok_mode, opencode_config ? &*opencode_config : nullptr);
-            auto script = write_windows_run_script_tagged(ps_script, options.handoff_tag);
-            if (!script) {
-                return Result<LaunchReport>::failure(script.message());
+        if (options.headless) {
+            const GrokLaunchMode spawn_mode = GrokLaunchMode::Run;
+            const auto invoke = agent_invoke(options.agent, agent_bin, prompt_path.value(), effective ? &*effective : nullptr, options.extra_args, spawn_mode,
+                                             opencode_config ? &*opencode_config : nullptr);
+            if (log_path.empty()) {
+                log_path = chaos_home() / "last-agent-headless.log";
             }
-            host = spawn_windows_ps1(script.value());
+            auto spawned = spawn_headless_process(invoke, log_path);
+            if (!spawned) {
+                return Result<LaunchReport>::failure(spawned.message());
+            }
+            pid = spawned.value().pid;
+            terminal = "headless";
         } else {
-            const std::string shell =
-                agent_shell_command(options.agent, agent_bin, prompt_path.value(), effective ? &*effective : nullptr, options.extra_args, options.grok_mode,
-                                    opencode_config ? &*opencode_config : nullptr);
-            host = spawn_in_new_terminal_tagged(resolved_host, shell, options.handoff_tag);
+            const TerminalHost resolved_host = options.terminal == TerminalHost::Auto ? detect_host() : options.terminal;
+            Result<std::string> host = Result<std::string>::failure("failed to launch terminal");
+            if (resolved_host == TerminalHost::Windows) {
+                const std::string ps_script =
+                    agent_powershell_script(options.agent, agent_bin, prompt_path.value(), effective ? &*effective : nullptr, options.extra_args,
+                                            options.grok_mode, opencode_config ? &*opencode_config : nullptr);
+                auto script = write_windows_run_script_tagged(ps_script, options.handoff_tag);
+                if (!script) {
+                    return Result<LaunchReport>::failure(script.message());
+                }
+                host = spawn_windows_ps1(script.value());
+            } else {
+                const std::string shell =
+                    agent_shell_command(options.agent, agent_bin, prompt_path.value(), effective ? &*effective : nullptr, options.extra_args, options.grok_mode,
+                                        opencode_config ? &*opencode_config : nullptr);
+                host = spawn_in_new_terminal_tagged(resolved_host, shell, options.handoff_tag);
+            }
+            if (!host) {
+                return Result<LaunchReport>::failure(host.message());
+            }
+            terminal = host.value();
         }
-        if (!host) {
-            return Result<LaunchReport>::failure(host.message());
-        }
-        terminal = host.value();
     }
     LaunchReport report;
     report.agent = options.agent;
-    report.grok_mode = options.grok_mode;
+    report.grok_mode = options.headless ? GrokLaunchMode::Run : options.grok_mode;
     report.prompt_path = prompt_path.value();
     report.repo_cwd = effective;
     report.terminal = terminal;
     report.bin = agent_bin;
+    report.pid = pid;
+    report.log_path = log_path;
+    report.headless = options.headless;
     return report;
+}
+
+std::uint64_t current_process_id() { return process_id(); }
+
+Result<HeadlessProcess> spawn_headless_process(const AgentInvoke& invoke, const std::filesystem::path& log_path) {
+    if (log_path.has_parent_path()) {
+        std::error_code error;
+        std::filesystem::create_directories(log_path.parent_path(), error);
+    }
+#ifdef _WIN32
+    SECURITY_ATTRIBUTES security{};
+    security.nLength = sizeof(security);
+    security.bInheritHandle = TRUE;
+    const HANDLE log = CreateFileW(log_path.wstring().c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &security, CREATE_ALWAYS,
+                                   FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (log == INVALID_HANDLE_VALUE) {
+        return Result<HeadlessProcess>::failure("cannot open log " + path_to_utf8(log_path));
+    }
+    std::filesystem::path program = invoke.bin;
+    const std::string ext = ascii_lower(path_to_utf8(invoke.bin.extension()));
+    const bool batch = ext == ".cmd" || ext == ".bat";
+    if (batch) {
+        program = path_from_utf8("cmd.exe");
+    }
+    std::wstring command = quote_windows_arg(program.wstring());
+    if (batch) {
+        // /s strips the outer quotes so a .cmd path with spaces stays one argument.
+        command += L" /d /s /c \"";
+        command += quote_windows_arg(invoke.bin.wstring());
+        for (const auto& arg : invoke.args) {
+            command += L" ";
+            command += quote_windows_arg(path_from_utf8(arg).wstring());
+        }
+        command += L"\"";
+    } else {
+        for (const auto& arg : invoke.args) {
+            command += L" ";
+            command += quote_windows_arg(path_from_utf8(arg).wstring());
+        }
+    }
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = log;
+    startup.hStdError = log;
+    PROCESS_INFORMATION process{};
+    std::wstring directory = invoke.cwd ? invoke.cwd->wstring() : L"";
+    std::wstring env_block;
+    LPVOID env_ptr = nullptr;
+    if (invoke.opencode_config) {
+        std::wstring current;
+        if (wchar_t* env = GetEnvironmentStringsW()) {
+            for (wchar_t* cursor = env; *cursor != L'\0';) {
+                const std::wstring entry = cursor;
+                current.append(entry);
+                current.push_back(L'\0');
+                cursor += entry.size() + 1;
+            }
+            FreeEnvironmentStringsW(env);
+        }
+        const std::wstring key = L"OPENCODE_CONFIG=";
+        env_block = current;
+        env_block += key + path_from_utf8(*invoke.opencode_config).wstring();
+        env_block.push_back(L'\0');
+        env_block.push_back(L'\0');
+        env_ptr = env_block.data();
+    }
+    const DWORD flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
+    const BOOL ok = CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, flags, env_ptr, invoke.cwd ? directory.c_str() : nullptr, &startup,
+                                   &process);
+    CloseHandle(log);
+    if (!ok) {
+        return Result<HeadlessProcess>::failure("failed to start headless agent");
+    }
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    HeadlessProcess spawned;
+    spawned.pid = static_cast<std::uint64_t>(process.dwProcessId);
+    return spawned;
+#else
+    const pid_t pid = fork();
+    if (pid < 0) {
+        return Result<HeadlessProcess>::failure("fork failed");
+    }
+    if (pid == 0) {
+        setsid();
+        const int fd = open(log_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            dup2(fd, STDOUT_FILENO);
+            dup2(fd, STDERR_FILENO);
+            if (fd > STDERR_FILENO) {
+                close(fd);
+            }
+        }
+        const int devnull = open("/dev/null", O_RDONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            if (devnull > STDERR_FILENO) {
+                close(devnull);
+            }
+        }
+        if (invoke.cwd) {
+            if (chdir(invoke.cwd->c_str()) != 0) {
+                _exit(127);
+            }
+        }
+        if (invoke.opencode_config) {
+            setenv("OPENCODE_CONFIG", invoke.opencode_config->c_str(), 1);
+        }
+        std::vector<std::string> storage;
+        storage.push_back(invoke.bin.string());
+        storage.insert(storage.end(), invoke.args.begin(), invoke.args.end());
+        std::vector<char*> argv;
+        for (auto& item : storage) {
+            argv.push_back(item.data());
+        }
+        argv.push_back(nullptr);
+        execvp(argv[0], argv.data());
+        _exit(127);
+    }
+    HeadlessProcess spawned;
+    spawned.pid = static_cast<std::uint64_t>(pid);
+    return spawned;
+#endif
+}
+
+bool process_is_running(std::uint64_t pid) {
+    if (pid == 0) {
+        return false;
+    }
+#ifdef _WIN32
+    const HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (handle == nullptr) {
+        return false;
+    }
+    DWORD code = 0;
+    const BOOL ok = GetExitCodeProcess(handle, &code);
+    CloseHandle(handle);
+    return ok && code == STILL_ACTIVE;
+#else
+    if (kill(static_cast<pid_t>(pid), 0) != 0) {
+        return false;
+    }
+    const auto stat_path = path_from_utf8("/proc/" + std::to_string(pid) + "/stat");
+    if (auto text = read_text_file(stat_path)) {
+        const auto rparen = text.value().rfind(')');
+        if (rparen != std::string::npos && rparen + 2 < text.value().size() && text.value()[rparen + 2] == 'Z') {
+            return false;
+        }
+    }
+    return true;
+#endif
+}
+
+std::optional<int> reap_child_process(std::uint64_t pid) {
+    if (pid == 0) {
+        return 1;
+    }
+#ifdef _WIN32
+    const HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+    if (handle == nullptr) {
+        return 1;
+    }
+    const DWORD wait = WaitForSingleObject(handle, 0);
+    if (wait == WAIT_TIMEOUT) {
+        CloseHandle(handle);
+        return std::nullopt;
+    }
+    DWORD code = 1;
+    GetExitCodeProcess(handle, &code);
+    CloseHandle(handle);
+    return static_cast<int>(code);
+#else
+    int status = 0;
+    const pid_t waited = waitpid(static_cast<pid_t>(pid), &status, WNOHANG);
+    if (waited == 0) {
+        return std::nullopt;
+    }
+    if (waited < 0) {
+        if (kill(static_cast<pid_t>(pid), 0) == 0) {
+            return std::nullopt;
+        }
+        return 1;
+    }
+    if (WIFEXITED(status)) {
+        return WEXITSTATUS(status);
+    }
+    return 1;
+#endif
+}
+
+void kill_process_tree(std::uint64_t pid) {
+    if (pid == 0) {
+        return;
+    }
+#ifdef _WIN32
+    const auto taskkill = which_cmd("taskkill").value_or(path_from_utf8("taskkill.exe"));
+    (void)run_command(taskkill, {"/PID", std::to_string(pid), "/T", "/F"}, nullptr, true);
+#else
+    (void)kill(static_cast<pid_t>(-static_cast<pid_t>(pid)), SIGTERM);
+    (void)kill(static_cast<pid_t>(pid), SIGTERM);
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        if (!process_is_running(pid)) {
+            return;
+        }
+        usleep(50000);
+    }
+    (void)kill(static_cast<pid_t>(-static_cast<pid_t>(pid)), SIGKILL);
+    (void)kill(static_cast<pid_t>(pid), SIGKILL);
+    (void)reap_child_process(pid);
+#endif
 }
 
 }  // namespace chaos

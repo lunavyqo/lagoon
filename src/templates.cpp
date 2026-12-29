@@ -350,6 +350,7 @@ UserConfig load_user_config(const std::filesystem::path& path) {
             config.disable_mcp = *value;
         }
         config.grok_terminal = read_string(table, "grok_terminal");
+        read_string_array(table, "worktree_copies", config.worktree_copies);
     } catch (const std::exception&) {
         return UserConfig{};
     }
@@ -377,6 +378,7 @@ Result<void> save_user_config(const std::filesystem::path& path, const UserConfi
     out << "agent_isolate_worktrees = " << (config.agent_isolate_worktrees ? "true" : "false") << '\n';
     out << "disable_mcp = " << (config.disable_mcp ? "true" : "false") << '\n';
     write_optional(out, "grok_terminal", config.grok_terminal);
+    out << "worktree_copies = " << toml_array(config.worktree_copies) << '\n';
     return write_text_file(path, out.str());
 }
 
