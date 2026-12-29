@@ -15,6 +15,7 @@ Related detail docs:
 | [`projects.md`](projects.md) | Atlas in the current checkout |
 | [`prompt-templates.md`](prompt-templates.md) | Templates + provenance pickers |
 | [`claims-api.md`](claims-api.md) | Optional lock coordinator |
+| [`queue.md`](queue.md) | Headless matching queue, status, resume |
 
 ---
 
@@ -171,6 +172,7 @@ grouped by **where they live** and **how often you touch them**.
 | `default_agent` | `g` launches this | rare |
 | `*_bin`, `*_extra_args`, `grok_mode`, `grok_terminal` | Agent plumbing | once |
 | `grok_default_repo` | Fallback cwd if no `local_repo` | rare |
+| `worktree_copies` | Local files copied into each agent worktree | rare |
 | **`provenance_model`** | Prefill MATCH_RESULT model | **per wave** |
 | **`provenance_reasoning`** | high / medium / low / none | per wave |
 | **`provenance_harness`** | which tool ran the try | per wave |
@@ -338,7 +340,7 @@ flowchart TD
 LOAD        published lagoon-db.json from this checkout's repo + details
 BROWSE      Overview / Priorities → batch[b] one function per chat
 PROMPT      template[t] drafts[d/h] provenance[m/y/w] copy[c] agent[g] launches every batch
-CLI         list/show/modules --json · prompt --id · launch --id (repeatable, one chat each)
+CLI         list/show/modules --json · prompt --id · launch --id · run --parallel N · status/stop/resume
 WORK        agent in local_repo → verify
 LOG         MATCH_RESULT → jsonl
 PUBLISH     regen atlas → next load [u]

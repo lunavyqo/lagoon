@@ -30,6 +30,7 @@ functions. `dataSymbols` and `dataBytes` count the data list.
     "compiler": "optional",
     "setup": "optional",
     "verifyCommand": "optional with {name} {module} {addr} {addrHex} {size} {sizeHex} {github}",
+    "worktreeCopies": ["AGENTS.md"],
     "readFirst": "optional",
     "rules": "optional",
     "nearMissNote": "optional",

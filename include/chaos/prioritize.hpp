@@ -18,5 +18,9 @@ enum class PriorityMode { Nearly, Scaffolded, Biggest, Smallest };
 
 [[nodiscard]] std::vector<const ChaosFunction*> priority_rows(const std::vector<ChaosFunction>& functions,
                                                               const std::unordered_map<std::string, std::string>& locked_by, PriorityMode mode);
+// Same ranking as priority_rows, without the TUI/list top-25 cap. limit 0 = all.
+[[nodiscard]] std::vector<const ChaosFunction*> priority_rank(const std::vector<ChaosFunction>& functions,
+                                                              const std::unordered_map<std::string, std::string>& locked_by, PriorityMode mode,
+                                                              std::size_t limit);
 
 }  // namespace chaos

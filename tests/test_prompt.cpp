@@ -221,4 +221,13 @@ TEST_CASE("module-nested decompiler dumps and contextCommand hook") {
     CHECK(resolved.decompiler_dir.value_or("") == "build/ida/decompiled");
     CHECK(resolved.prepare_command.value_or("") == "echo PREP {moduleShort}");
     CHECK(resolved.context_command.value_or("") == "echo CTX {moduleShort}");
+
+    REQUIRE(chaos::write_text_file(dir.path / "tools" / "lagoon.config.json",
+                                   "{\n"
+                                   "  \"worktreeCopies\": [\"AGENTS.md\"]\n"
+                                   "}\n")
+                .ok());
+    const auto copies = chaos::ProjectConfig::resolve_for_prompt(sample_project(), &dir.path);
+    REQUIRE(copies.worktree_copies.has_value());
+    CHECK(copies.worktree_copies->front() == "AGENTS.md");
 }

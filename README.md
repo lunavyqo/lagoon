@@ -41,6 +41,9 @@ Unpack and put `lagoon` (or `lagoon.exe`) on your `PATH`.
   most unmatched, fewest unmatched, most functions, most bytes). Name is the
   default.
 - Priority lists: nearly done, best scaffolded, biggest / smallest
+- **Queue mode** (`lagoon run` / `lagoon queue`) keeps `--parallel N` coding
+  agents matching unmatched functions, with headless logs, durable JSON state,
+  resume after reboot, and `status` / `stop` / `jobs` / `logs` / `clean`
 - Prompt builder with **one function per chat**. **`b`** queues the selected
   function as its own batch; **`,`**/**`.`** switch slots; **`+`** opens a new
   empty batch; **`Shift+b`** clears every batch. Clipboard copy uses the active
@@ -88,10 +91,18 @@ lagoon prompt --id '…' --template short
 lagoon launch --id 'module:0x02000000' --agent grok --mode run
 lagoon launch --id 'module:0x02000000' --id 'module:0x02000100' --dry-run --json
 lagoon launch --id 'module:0x02000000' --dry-run --json
+lagoon launch --id 'module:0x02000000' --agent grok --mode run --headless
+lagoon run --parallel 4 --agent opencode --mode run --priority smallest --modules ADV.BIN,BTLP.BIN --detach --json
+lagoon status --json
+lagoon stop
+lagoon run --resume --json
 lagoon agents
 lagoon templates list
 lagoon templates default short
 ```
+
+Queue mode keeps N agents matching continuously. See [`docs/queue.md`](docs/queue.md)
+for start / status / stop / resume, including the AI-agent driving commands.
 
 Prompt templates: [`docs/prompt-templates.md`](docs/prompt-templates.md). In the
 TUI Prompt page: **`t`** cycles (and saves the default), **`n`** creates a new

@@ -42,6 +42,7 @@ struct ProjectConfig {
     std::optional<std::string> claims_auth_url;
     std::optional<std::string> discord;
     std::optional<std::vector<std::string>> worktree_links;
+    std::optional<std::vector<std::string>> worktree_copies;
     std::optional<std::string> decompiler_dir;
     std::optional<std::string> prepare_command;
     std::optional<std::string> context_command;

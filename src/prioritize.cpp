@@ -70,8 +70,8 @@ PriorityMode cycle_priority_mode(PriorityMode mode) {
     return PriorityMode::Nearly;
 }
 
-std::vector<const ChaosFunction*> priority_rows(const std::vector<ChaosFunction>& functions,
-                                                const std::unordered_map<std::string, std::string>& locked_by, PriorityMode mode) {
+std::vector<const ChaosFunction*> priority_rank(const std::vector<ChaosFunction>& functions,
+                                                const std::unordered_map<std::string, std::string>& locked_by, PriorityMode mode, std::size_t limit) {
     std::vector<const ChaosFunction*> rows;
     for (const auto& function : functions) {
         if (!function.matched && locked_by.find(function.id) == locked_by.end()) {
@@ -122,10 +122,15 @@ std::vector<const ChaosFunction*> priority_rows(const std::vector<ChaosFunction>
             return lhs->name < rhs->name;
         });
     }
-    if (rows.size() > top_n) {
-        rows.resize(top_n);
+    if (limit > 0 && rows.size() > limit) {
+        rows.resize(limit);
     }
     return rows;
+}
+
+std::vector<const ChaosFunction*> priority_rows(const std::vector<ChaosFunction>& functions,
+                                                const std::unordered_map<std::string, std::string>& locked_by, PriorityMode mode) {
+    return priority_rank(functions, locked_by, mode, top_n);
 }
 
 }  // namespace chaos

@@ -54,7 +54,16 @@ and puts that path in the prompt as **LOCAL DECOMP REPOSITORY**. Each agent wind
 ```bash
 git -C ~/path/to/decomp worktree list
 git -C ~/path/to/decomp worktree prune
+lagoon clean
 ```
+
+`worktreeCopies` in `tools/lagoon.config.json` (or `worktree_copies` in
+`~/.config/lagoon/config.toml`) copies listed local files into each worktree.
+Tracked paths are marked `skip-worktree`; untracked paths are added to the
+worktree exclude file. Use this for a local untracked `AGENTS.md`.
+
+`lagoon run` stores wave state under `.lagoon-worktrees/runs/<tag>/`. See
+[`queue.md`](queue.md).
 
 ## Local config overlays atlas project metadata
 

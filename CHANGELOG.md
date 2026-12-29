@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Queue / batch matching loop** — `lagoon run` (alias `lagoon queue`) keeps
+  `--parallel N` agents busy without the TUI or an external supervisor. It
+  selects unmatched functions by `--priority` (default `smallest`), skips
+  atlas-matched, claims-locked, in-flight, and unmerged `lagoon/<tag>/…`
+  branches, and supports `--modules`, `--exclude-modules`, `--exclude-id`,
+  `--batch`, `--max-jobs`, `--timeout`, `--until` / `--run-for`, `--dry-run`,
+  and `--json`. Agents spawn headless with per-job logs; `--tabs` keeps the
+  old new-tab launch. Durable state lives under
+  `.lagoon-worktrees/runs/<tag>/state.json`. `lagoon status`, `jobs`, `logs`,
+  `stop` / `stop --now`, `run --resume`, and `clean` drive and recover a wave.
+  Matched commits are saved on `lagoon/<tag>/<module>-0x<addr>`. Optional
+  `--integrate-branch` cherry-picks onto an integration branch and runs
+  `verifyCommand` when present; conflicts or failed verify mark `needs_merge`
+  and keep the branch. `--push` is opt-in; Lagoon never force-pushes.
+  `worktreeCopies` / `worktree_copies` copy untracked local files into each
+  worktree. `lagoon launch --headless` uses the same background spawn path.
+  See [`docs/queue.md`](docs/queue.md).
+
 ### Fixed
 
 - **AI `matchProvenance` parsing and summary formatting** — `matchProvenance`

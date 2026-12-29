@@ -3,6 +3,7 @@
 #include "chaos/result.hpp"
 #include "chaos/schema.hpp"
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -40,6 +41,20 @@ struct LaunchReport {
     std::optional<std::filesystem::path> repo_cwd;
     std::string terminal;
     std::filesystem::path bin;
+    std::uint64_t pid = 0;
+    std::filesystem::path log_path;
+    bool headless = false;
+};
+
+struct AgentInvoke {
+    std::filesystem::path bin;
+    std::vector<std::string> args;
+    std::optional<std::filesystem::path> cwd;
+    std::optional<std::string> opencode_config;
+};
+
+struct HeadlessProcess {
+    std::uint64_t pid = 0;
 };
 
 [[nodiscard]] Result<std::filesystem::path> find_agent_bin(AgentKind agent, const std::string* override_path);
@@ -56,12 +71,18 @@ inline constexpr const char* agent_worktree_dir = ".lagoon-worktrees";
 [[nodiscard]] Result<std::filesystem::path> prepare_agent_worktree(const std::filesystem::path& primary, const std::string* tag);
 [[nodiscard]] Result<std::filesystem::path> prepare_agent_worktree(const std::filesystem::path& primary, const std::string* tag,
                                                                    const std::vector<std::string>* worktree_links);
+[[nodiscard]] Result<void> apply_worktree_copies(const std::filesystem::path& primary, const std::filesystem::path& worktree,
+                                                 const std::vector<std::string>& copies);
+[[nodiscard]] std::vector<std::string> configured_worktree_copies(const std::filesystem::path& primary);
 [[nodiscard]] Result<void> write_grok_no_mcp_config(const std::filesystem::path& worktree, const std::filesystem::path& primary);
 [[nodiscard]] Result<std::filesystem::path> write_opencode_no_mcp_config();
 [[nodiscard]] std::optional<std::filesystem::path> resolve_repo_cwd(const std::string* profile_local_repo, const std::string* config_default_repo,
                                                                     const std::string* load_input, const std::filesystem::path* source_path);
 [[nodiscard]] std::optional<std::filesystem::path> cwd_from_load_input(const std::string* load_input, const std::filesystem::path* source_path);
 [[nodiscard]] std::string applescript_string(std::string_view text);
+[[nodiscard]] AgentInvoke agent_invoke(AgentKind agent, const std::filesystem::path& bin, const std::filesystem::path& prompt_path,
+                                       const std::filesystem::path* cwd, const std::vector<std::string>& extra_args, GrokLaunchMode grok_mode,
+                                       const std::filesystem::path* opencode_config = nullptr);
 [[nodiscard]] std::string agent_shell_command(AgentKind agent, const std::filesystem::path& bin, const std::filesystem::path& prompt_path,
                                               const std::filesystem::path* cwd, const std::vector<std::string>& extra_args, GrokLaunchMode grok_mode,
                                               const std::filesystem::path* opencode_config = nullptr);
@@ -96,7 +117,16 @@ struct LaunchOptions {
     std::optional<bool> disable_mcp;
     std::function<std::string(const std::filesystem::path& effective_cwd)> render_prompt;
     bool dry_run = false;
+    bool headless = false;
+    std::filesystem::path log_path;
+    std::optional<std::filesystem::path> existing_worktree;
 };
+
+[[nodiscard]] Result<HeadlessProcess> spawn_headless_process(const AgentInvoke& invoke, const std::filesystem::path& log_path);
+[[nodiscard]] bool process_is_running(std::uint64_t pid);
+[[nodiscard]] std::optional<int> reap_child_process(std::uint64_t pid);
+void kill_process_tree(std::uint64_t pid);
+[[nodiscard]] std::uint64_t current_process_id();
 
 [[nodiscard]] Result<LaunchReport> launch_agent_with_options(const LaunchOptions& options);
 
